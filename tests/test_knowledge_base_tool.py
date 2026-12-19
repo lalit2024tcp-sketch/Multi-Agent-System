@@ -5,6 +5,7 @@ import pytest
 
 from app.schemas.identity import EmployeeIdentity
 from app.schemas.knowledge_base import KnowledgeBaseSearchInput
+from app.core.text import search_tokens
 from app.schemas.tool_response import ToolResponseStatus
 from app.services import knowledge_base as kb_service
 from app.services import tool_authorization as guard
@@ -30,6 +31,11 @@ def test_input_contract():
         KnowledgeBaseSearchInput(query="vpn", role="IT_ADMIN")
     with pytest.raises(ValueError):
         KnowledgeBaseSearchInput(query="!!!")
+    for query in ("---", "'''", "___"):
+        with pytest.raises(ValueError):
+            KnowledgeBaseSearchInput(query=query)
+    for query in ("Wi-Fi", "work-from-home", "employee's"):
+        assert KnowledgeBaseSearchInput(query=query).query == query
 
 
 def test_search_returns_grounded_heading_and_source_with_bounded_score():
@@ -63,6 +69,18 @@ def test_knowledge_base_uses_exact_casefolded_tokens(tmp_path, monkeypatch, quer
     root.mkdir(parents=True)
     (root / "guide.md").write_text("# Internet WiFi Guide\n\nThe internet is useful.", encoding="utf-8")
     assert bool(kb_service.search_knowledge_base(query)) is should_match
+
+
+def test_it_does_not_match_substring_security_but_exact_it_matches(tmp_path, monkeypatch):
+    monkeypatch.setattr(kb_service, "KNOWLEDGE_BASE_FILES", ("guide.md",))
+    monkeypatch.setattr(kb_service, "PROJECT_ROOT", tmp_path)
+    root = tmp_path / "data" / "knowledge_base"
+    root.mkdir(parents=True)
+    (root / "guide.md").write_text("# Security Guide\n\nSecurity practices protect accounts.\n\n# IT Support\n\nIT can assist with access.", encoding="utf-8")
+    assert kb_service.search_knowledge_base("it")
+    (root / "guide.md").write_text("# Security Guide\n\nSecurity practices protect accounts.", encoding="utf-8")
+    assert kb_service.search_knowledge_base("it") == []
+    assert kb_service.search_knowledge_base("security")
 
 
 @pytest.mark.parametrize("role", ["EMPLOYEE", "MANAGER", "HR_ADMIN", "FINANCE_ADMIN", "IT_ADMIN"])

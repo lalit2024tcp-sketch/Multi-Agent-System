@@ -5,6 +5,7 @@ import pytest
 
 from app.schemas.identity import EmployeeIdentity
 from app.schemas.policy import PolicySearchInput
+from app.core.text import search_tokens
 from app.schemas.tool_response import ToolResponseStatus
 from app.services import policy as policy_service
 from app.services import tool_authorization as guard
@@ -30,6 +31,20 @@ def test_input_contract_rejects_empty_long_and_extra():
         PolicySearchInput(query="policy", role="HR_ADMIN")
     with pytest.raises(ValueError):
         PolicySearchInput(query="!!!")
+    for query in ("---", "'''", "___"):
+        with pytest.raises(ValueError):
+            PolicySearchInput(query=query)
+    for query in ("Wi-Fi", "work-from-home", "employee's"):
+        assert PolicySearchInput(query=query).query == query
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("---", set()), ("'''", set()), ("___", set()),
+    ("Wi-Fi", {"wi-fi"}), ("work-from-home", {"work-from-home"}),
+    ("employee's", {"employee's"}), ("IT", {"it"}), ("WiFi", {"wifi"}),
+])
+def test_shared_search_tokenizer(value, expected):
+    assert search_tokens(value) == expected
 
 
 def test_retrieves_grounded_policy_excerpts_with_source_and_page():
