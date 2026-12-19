@@ -390,6 +390,37 @@ def test_unsupported_structured_objects_are_rejected(trusted_records):
     assert not calls
 
 
+@pytest.mark.parametrize("payload", [
+    {("role",): "SYSTEM_ADMIN"},
+    {7: "EMP-9999"},
+    {"metadata": [{("employment_status",): "Active"}]},
+])
+def test_non_string_dictionary_keys_are_rejected_before_tool_body(trusted_records, payload):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, metadata):
+        calls.append(True)
+
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument, match="Dictionary keys must be strings"):
+            create_ticket("Support", payload)
+    assert not calls
+
+
+def test_safe_string_dictionary_key_remains_supported(trusted_records):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, metadata):
+        calls.append(metadata["category"])
+        return "created"
+
+    with resolved_scope(identity()):
+        assert create_ticket("Support", {"category": "general"}) == "created"
+    assert calls == ["general"]
+
+
 def test_non_identity_defaults_continue_to_work(trusted_records):
     calls = []
 

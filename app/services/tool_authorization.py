@@ -99,10 +99,12 @@ def _reject_identity_arguments(values: dict[str, Any]) -> None:
                 raise UntrustedIdentityArgument("Pydantic arguments with private data are unsupported")
             return walk(stored_fields) or (stored_extras is not None and walk(stored_extras))
         if isinstance(value, dict):
-            return any(
-                isinstance(key, str) and key.casefold() in _IDENTITY_ARGUMENTS or walk(item)
-                for key, item in value.items()
-            )
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise UntrustedIdentityArgument("Dictionary keys must be strings")
+                if key.casefold() in _IDENTITY_ARGUMENTS or walk(item):
+                    return True
+            return False
         if isinstance(value, (list, tuple)):
             return any(walk(item) for item in value)
         if value is None or isinstance(value, (str, int, float, bool, bytes, Enum, date, datetime, time)):
