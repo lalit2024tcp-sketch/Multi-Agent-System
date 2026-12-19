@@ -1,8 +1,10 @@
 import asyncio
 from contextlib import contextmanager
+from inspect import Parameter, Signature
 from unittest.mock import patch
 
 import pytest
+from pydantic import BaseModel
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.core.roles import ApplicationRole
@@ -247,6 +249,92 @@ def test_strict_argument_binding_rejects_missing_and_unexpected_arguments(truste
             create_ticket("Support", "Details", unexpected=True)
         assert create_ticket("Support", "Details") is None
     assert calls == [True]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("employee_id", "EMP-9999"), ("identity", identity("SYSTEM_ADMIN")),
+    ("role", "SYSTEM_ADMIN"), ("manager_id", "EMP-9999"),
+    ("employment_status", "Active"),
+])
+def test_protected_identity_defaults_are_checked_before_execution(trusted_records, field, value):
+    calls = []
+
+    def operation(*args, **kwargs):
+        calls.append(True)
+        return "executed"
+
+    operation.__signature__ = Signature([
+        Parameter("title", Parameter.POSITIONAL_OR_KEYWORD),
+        Parameter(field, Parameter.POSITIONAL_OR_KEYWORD, default=value),
+    ])
+    guarded = authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)(operation)
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument):
+            guarded("Support")
+    assert not calls
+
+
+class EmployeeIdModel(BaseModel):
+    employee_id: str
+
+
+class RoleModel(BaseModel):
+    role: str
+
+
+class ManagerModel(BaseModel):
+    manager_id: str
+
+
+class StatusModel(BaseModel):
+    employment_status: str
+
+
+@pytest.mark.parametrize("payload", [
+    EmployeeIdModel(employee_id="EMP-9999"), RoleModel(role="SYSTEM_ADMIN"),
+    ManagerModel(manager_id="EMP-9999"), StatusModel(employment_status="Active"),
+    {"items": [{"identity": {"role": "SYSTEM_ADMIN"}}]},
+])
+def test_pydantic_and_nested_identity_payloads_are_rejected(trusted_records, payload):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, metadata):
+        calls.append(True)
+
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument):
+            create_ticket("Support", payload)
+    assert not calls
+
+
+def test_unsupported_structured_objects_are_rejected(trusted_records):
+    class ArbitraryObject:
+        pass
+
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, metadata):
+        calls.append(True)
+
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument, match="Unsupported"):
+            create_ticket("Support", ArbitraryObject())
+    assert not calls
+
+
+def test_non_identity_defaults_continue_to_work(trusted_records):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, priority="normal"):
+        calls.append(priority)
+        return priority
+
+    with resolved_scope(identity()):
+        assert create_ticket("Support") == "normal"
+    assert calls == ["normal"]
 
 
 def test_untrusted_employee_id_argument_does_not_override_owner(trusted_records):

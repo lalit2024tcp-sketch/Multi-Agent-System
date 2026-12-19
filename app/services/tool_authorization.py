@@ -6,11 +6,14 @@ tool execution. Tool arguments never carry the trusted identity context.
 
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from datetime import date, datetime, time
+from enum import Enum
 from functools import wraps
 from inspect import iscoroutinefunction, signature
 from typing import Any, Callable, Iterator, TypeVar
 
 from pydantic import ValidationError
+from pydantic import BaseModel
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.schemas.authorization import (
@@ -78,6 +81,8 @@ def trusted_identity_scope(simulated_employee_id: str) -> Iterator[None]:
 
 def _reject_identity_arguments(values: dict[str, Any]) -> None:
     def walk(value: Any) -> bool:
+        if isinstance(value, BaseModel):
+            return walk(value.model_dump(mode="python"))
         if isinstance(value, dict):
             return any(
                 isinstance(key, str) and key.casefold() in _IDENTITY_ARGUMENTS or walk(item)
@@ -85,7 +90,9 @@ def _reject_identity_arguments(values: dict[str, Any]) -> None:
             )
         if isinstance(value, (list, tuple)):
             return any(walk(item) for item in value)
-        return False
+        if value is None or isinstance(value, (str, int, float, bool, bytes, Enum, date, datetime, time)):
+            return False
+        raise UntrustedIdentityArgument("Unsupported structured tool argument")
 
     if walk(values):
         raise UntrustedIdentityArgument("Identity attributes must come from backend context")
@@ -136,13 +143,20 @@ def authorized_tool(
     resource_id_arg: str | None = "resource_id",
     fields_arg: str | None = "fields",
 ) -> Callable[[F], F]:
-    """Guard a future tool; authorization always completes before its body runs."""
+    """Guard a future tool before execution.
+
+    Supported arguments are scalar values, dictionaries, lists, tuples, and Pydantic
+    models (inspected through ``model_dump``). Other structured Python objects are
+    rejected. Dict/list/tuple/model contents are recursively checked for identity data.
+    """
     def decorate(function: F) -> F:
         function_signature = signature(function)
 
         def get_bound(args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
             try:
-                return dict(function_signature.bind(*args, **kwargs).arguments)
+                bound = function_signature.bind(*args, **kwargs)
+                bound.apply_defaults()
+                return dict(bound.arguments)
             except TypeError as exc:
                 raise UntrustedIdentityArgument("Tool arguments are invalid") from exc
 
