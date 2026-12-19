@@ -2,6 +2,7 @@
 
 from app.core.authorization_policy import ResourceType
 from app.database.connection import database_connection
+from uuid import uuid4
 
 _LOOKUPS = {
     ResourceType.EMPLOYEE_PROFILE: ("employees", "employee_id", "employee_id, first_name, last_name, full_name, department, job_title, manager_id, employment_status, email, location, joining_date, role"),
@@ -44,3 +45,43 @@ def get_expense_record(expense_id: str) -> dict | None:
             (expense_id,),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+def get_ticket_record(ticket_id: str) -> dict | None:
+    """Retrieve business-facing ticket fields using a fixed parameterized query."""
+    with database_connection() as connection:
+        row = connection.execute(
+            """SELECT ticket_id, employee_id, employee_name, department, created_at, updated_at,
+                      category, subcategory, priority, subject, description, status
+               FROM tickets WHERE ticket_id = ?""", (ticket_id,)
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def create_ticket_record(*, employee_id: str, employee_name: str, department: str,
+                         category: str, subcategory: str, priority: str,
+                         subject: str, description: str) -> dict:
+    """Insert one new ticket and its required audit event atomically."""
+    from datetime import datetime, timezone
+
+    ticket_id = f"TKT-{uuid4().hex[:12].upper()}"
+    created_at = datetime.now(timezone.utc).isoformat()
+    with database_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            """INSERT INTO tickets (ticket_id, employee_id, employee_name, department,
+               created_at, updated_at, category, subcategory, priority, subject, description, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Open')""",
+            (ticket_id, employee_id, employee_name, department, created_at, created_at,
+             category, subcategory, priority, subject, description),
+        )
+        connection.execute(
+            "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?)",
+            (employee_id, "ticket_created", "ticket", ticket_id, "Ticket created"),
+        )
+        row = connection.execute(
+            """SELECT ticket_id, employee_id, employee_name, department, created_at, updated_at,
+                      category, subcategory, priority, subject, description, status
+               FROM tickets WHERE ticket_id = ?""", (ticket_id,)
+        ).fetchone()
+    return dict(row)
