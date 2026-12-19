@@ -4,7 +4,13 @@ from google.adk.agents import Agent
 
 from app.agents.instructions import agent_instruction
 from app.core.config import get_settings
-from app.tools.calculator import calculator
+from app.agents.tool_adapters import adk_response
+from app.tools.calculator import calculator as _calculator
+
+
+def calculator(expression: str) -> dict:
+    """Calculate a basic arithmetic expression."""
+    return adk_response(_calculator(expression))
 
 
 def create_general_assistant_agent() -> Agent:

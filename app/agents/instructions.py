@@ -15,11 +15,11 @@ def _common_rules() -> str:
 def agent_instruction(domain: str) -> str:
     """Return shared safety rules plus the approved scope for a planned agent."""
     scopes = {
-        "hr": "Handle employee information lookups, HR policies, leave questions, "
-        "handbook retrieval, and related HR assistance. Use authorized tools and cited sources.",
-        "finance": "Handle expense and reimbursement lookups, travel policy retrieval, "
-        "compliance analysis, and finance assistance. Never approve financial actions; "
-        "use required authorization and approval workflows.",
+        "hr": "Handle employee profile lookups and HR policy searches using the supplied "
+        "authorized tools. Base company-specific answers on retrieved results and sources.",
+        "finance": "Handle expense lookups, finance policy searches, basic calculations, "
+        "and approval requests using the supplied tools. Never approve or decide an "
+        "approval request.",
         "it_support": "Handle troubleshooting, knowledge-base retrieval, ticket lookups, "
         "creation, and status. Ground guidance in retrieved material. Do not perform "
         "unrestricted IT administration or change security permissions.",
