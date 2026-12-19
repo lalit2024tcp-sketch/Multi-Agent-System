@@ -4,7 +4,7 @@ from inspect import Parameter, Signature
 from unittest.mock import patch
 
 import pytest
-from pydantic import BaseModel, ConfigDict, model_serializer
+from pydantic import BaseModel, ConfigDict, PrivateAttr, model_serializer
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.core.roles import ApplicationRole
@@ -320,6 +320,21 @@ class SafeToolModel(BaseModel):
     priority: int
 
 
+class PrivateRoleModel(BaseModel):
+    label: str
+    _role = PrivateAttr(default="SYSTEM_ADMIN")
+
+
+class PrivateNestedModel(BaseModel):
+    label: str
+    _metadata = PrivateAttr(default_factory=lambda: {"identity": {"employee_id": "EMP-9999"}})
+
+
+class OrdinaryPrivateModel(BaseModel):
+    label: str
+    _cache = PrivateAttr(default="internal cache")
+
+
 @pytest.mark.parametrize("payload", [
     EmployeeIdModel(employee_id="EMP-9999"), RoleModel(role="SYSTEM_ADMIN"),
     ManagerModel(manager_id="EMP-9999"), StatusModel(employment_status="Active"),
@@ -329,6 +344,9 @@ class SafeToolModel(BaseModel):
     HidesEmployeeIdModel(employee_id="EMP-9999"),
     NestedIdentityModel(metadata=RoleModel(role="SYSTEM_ADMIN")),
     ExtraIdentityModel(label="safe", role="SYSTEM_ADMIN"),
+    PrivateRoleModel(label="safe"),
+    PrivateNestedModel(label="safe"),
+    OrdinaryPrivateModel(label="safe"),
 ])
 def test_pydantic_and_nested_identity_payloads_are_rejected(trusted_records, payload):
     calls = []

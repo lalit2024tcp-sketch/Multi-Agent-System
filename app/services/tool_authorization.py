@@ -86,10 +86,17 @@ def _reject_identity_arguments(values: dict[str, Any]) -> None:
             try:
                 stored_fields = object.__getattribute__(value, "__dict__")
                 stored_extras = object.__getattribute__(value, "__pydantic_extra__")
+                stored_private = object.__getattribute__(value, "__pydantic_private__")
             except (AttributeError, TypeError) as exc:
                 raise UntrustedIdentityArgument("Pydantic argument cannot be inspected safely") from exc
-            if not isinstance(stored_fields, dict) or (stored_extras is not None and not isinstance(stored_extras, dict)):
+            if (
+                not isinstance(stored_fields, dict)
+                or (stored_extras is not None and not isinstance(stored_extras, dict))
+                or (stored_private is not None and not isinstance(stored_private, dict))
+            ):
                 raise UntrustedIdentityArgument("Pydantic argument cannot be inspected safely")
+            if stored_private:
+                raise UntrustedIdentityArgument("Pydantic arguments with private data are unsupported")
             return walk(stored_fields) or (stored_extras is not None and walk(stored_extras))
         if isinstance(value, dict):
             return any(
