@@ -1,0 +1,18 @@
+"""Google ADK General Assistant agent definition."""
+
+from google.adk.agents import Agent
+
+from app.agents.instructions import agent_instruction
+from app.core.config import get_settings
+from app.tools.calculator import calculator
+
+
+def create_general_assistant_agent() -> Agent:
+    """Construct the General Assistant with only its approved tool."""
+    return Agent(
+        name="general_assistant_agent",
+        model="gemini-2.0-flash",
+        description=f"General assistance for {get_settings().app_name}",
+        instruction=agent_instruction("general_assistant"),
+        tools=[calculator],
+    )
