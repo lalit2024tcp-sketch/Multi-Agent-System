@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     app_version: NonEmptyString = "0.1.0"
     environment: Literal["development", "testing", "production"] = "development"
     database_url: NonEmptyString = "sqlite:///database/app.db"
+    intent_model: NonEmptyString = "gemini-2.0-flash"
 
     @field_validator("database_url")
     @classmethod
