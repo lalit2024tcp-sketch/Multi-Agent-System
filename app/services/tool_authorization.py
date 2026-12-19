@@ -38,13 +38,20 @@ class ToolAuthorizationContext:
 
     identity: EmployeeIdentity
     decision: AuthorizationDecision
+    authorized_resource_id: str | None = None
 
 
-def _immutable_context(identity: EmployeeIdentity, decision: AuthorizationDecision) -> ToolAuthorizationContext:
+def _immutable_context(
+    identity: EmployeeIdentity,
+    decision: AuthorizationDecision,
+    resource_id: str | None,
+) -> ToolAuthorizationContext:
     # These are detached copies. Their Pydantic models may be mutated by tool code,
     # but no shared identity or decision used by subsequent authorization is exposed.
     return ToolAuthorizationContext(
-        identity=identity.model_copy(deep=True), decision=decision.model_copy(deep=True)
+        identity=identity.model_copy(deep=True),
+        decision=decision.model_copy(deep=True),
+        authorized_resource_id=resource_id,
     )
 
 
@@ -139,7 +146,7 @@ def _authorize_tool(
     bound_arguments: dict[str, Any],
     resource_id_arg: str | None | Callable[[EmployeeIdentity, dict[str, Any]], str | None],
     fields_arg: str | None | Callable[[EmployeeIdentity, dict[str, Any]], list[str]],
-) -> tuple[EmployeeIdentity, AuthorizationDecision]:
+) -> tuple[EmployeeIdentity, AuthorizationDecision, str | None]:
     identity = _current_identity.get()
     if identity is None:
         raise TrustedIdentityMissing("No trusted identity is bound for tool execution")
@@ -175,7 +182,7 @@ def _authorize_tool(
         raise ToolAuthorizationFailure("Tool authorization could not be completed") from exc
     if not decision.allowed:
         raise ToolAuthorizationDenied(decision)
-    return identity, decision
+    return identity, decision, resource_id
 
 
 def authorized_tool(
@@ -210,18 +217,18 @@ def authorized_tool(
             @wraps(function)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 bound = get_bound(args, kwargs)
-                identity, decision = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
+                identity, decision, resource_id = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
                 if context_parameter is not None:
-                    kwargs = {**kwargs, _AUTHORIZATION_CONTEXT_ARGUMENT: _immutable_context(identity, decision)}
+                    kwargs = {**kwargs, _AUTHORIZATION_CONTEXT_ARGUMENT: _immutable_context(identity, decision, resource_id)}
                 return await function(*args, **kwargs)
             return async_wrapper  # type: ignore[return-value]
 
         @wraps(function)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             bound = get_bound(args, kwargs)
-            identity, decision = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
+            identity, decision, resource_id = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
             if context_parameter is not None:
-                kwargs = {**kwargs, _AUTHORIZATION_CONTEXT_ARGUMENT: _immutable_context(identity, decision)}
+                kwargs = {**kwargs, _AUTHORIZATION_CONTEXT_ARGUMENT: _immutable_context(identity, decision, resource_id)}
             return function(*args, **kwargs)
 
         return wrapper  # type: ignore[return-value]

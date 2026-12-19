@@ -7,7 +7,9 @@ from app.repositories.approvals import get_pending_approval_expense_id
 from app.schemas.approval import ApprovalDecisionInput, ApprovalRequestInput
 from app.schemas.tool_response import ToolError, ToolErrorCode, ToolResponse, ToolResponseStatus
 from app.services.approval import decide_expense_request, request_expense_approval
-from app.services.tool_authorization import ToolAuthorizationContext, authorized_tool
+from app.services.tool_authorization import (
+    ToolAuthorizationContext, ToolAuthorizationFailure, authorized_tool,
+)
 
 
 def _linked_pending_expense(_identity, arguments):
@@ -23,25 +25,17 @@ def _guarded_request(expense_id: str, *, _tool_authorization_context: ToolAuthor
 @authorized_tool(ResourceType.EXPENSE, Operation.APPROVE, resource_id_arg=_linked_pending_expense, fields_arg=None)
 def _guarded_approve(approval_id: int, decision: str, *, _tool_authorization_context: ToolAuthorizationContext | None = None):
     assert _tool_authorization_context is not None
-    try:
-        expense_id = _linked_pending_expense(_tool_authorization_context.identity, {"approval_id": approval_id})
-    except Exception:
-        return _execution_error("Approval decision could not be completed")
-    if expense_id is None:
+    if not _tool_authorization_context.authorized_resource_id:
         return _validation_error("Approval is not pending")
-    return decide_expense_request(approval_id, expense_id, decision, _tool_authorization_context)
+    return decide_expense_request(approval_id, decision, _tool_authorization_context)
 
 
 @authorized_tool(ResourceType.EXPENSE, Operation.REJECT, resource_id_arg=_linked_pending_expense, fields_arg=None)
 def _guarded_reject(approval_id: int, decision: str, *, _tool_authorization_context: ToolAuthorizationContext | None = None):
     assert _tool_authorization_context is not None
-    try:
-        expense_id = _linked_pending_expense(_tool_authorization_context.identity, {"approval_id": approval_id})
-    except Exception:
-        return _execution_error("Approval decision could not be completed")
-    if expense_id is None:
+    if not _tool_authorization_context.authorized_resource_id:
         return _validation_error("Approval is not pending")
-    return decide_expense_request(approval_id, expense_id, decision, _tool_authorization_context)
+    return decide_expense_request(approval_id, decision, _tool_authorization_context)
 
 
 def approval_request(expense_id: str) -> ToolResponse:
@@ -57,9 +51,12 @@ def approval_decision(approval_id: int, decision: str) -> ToolResponse:
         request = ApprovalDecisionInput.model_validate({"approval_id": approval_id, "decision": decision})
     except (ValidationError, TypeError):
         return _validation_error("Invalid approval decision")
-    if request.decision == "approve":
-        return _guarded_approve(request.approval_id, request.decision)
-    return _guarded_reject(request.approval_id, request.decision)
+    try:
+        if request.decision == "approve":
+            return _guarded_approve(request.approval_id, request.decision)
+        return _guarded_reject(request.approval_id, request.decision)
+    except ToolAuthorizationFailure:
+        return _execution_error("Approval decision could not be completed")
 
 
 def _validation_error(message: str) -> ToolResponse:

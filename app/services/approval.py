@@ -30,9 +30,12 @@ def request_expense_approval(expense_id: str, context: ToolAuthorizationContext)
                         data=ApprovalResult(approval_id=approval_id, expense_id=expense_id, status="Pending").model_dump())
 
 
-def decide_expense_request(approval_id: int, expense_id: str, decision: str,
+def decide_expense_request(approval_id: int, decision: str,
                            context: ToolAuthorizationContext) -> ToolResponse:
     if context.decision.allowed is not True:
+        return _failure(ToolResponseStatus.ERROR, ToolErrorCode.EXECUTION_ERROR, "Approval decision could not be completed")
+    expense_id = context.authorized_resource_id
+    if not expense_id:
         return _failure(ToolResponseStatus.ERROR, ToolErrorCode.EXECUTION_ERROR, "Approval decision could not be completed")
     try:
         decide_expense_approval(
