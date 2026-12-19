@@ -1,4 +1,6 @@
 import asyncio
+from contextlib import contextmanager
+from unittest.mock import patch
 
 import pytest
 
@@ -9,13 +11,22 @@ from app.schemas.identity import EmployeeIdentity
 from app.services import authorization as engine
 from app.services import tool_authorization as guard
 from app.services.tool_authorization import (
-    ToolAuthorizationDenied, TrustedIdentityMissing, UntrustedIdentityArgument,
-    ToolAuthorizationFailure, authorized_tool, trusted_identity_scope,
+    ToolAuthorizationDenied, TrustedIdentityMissing, TrustedIdentityResolutionFailure,
+    UntrustedIdentityArgument, ToolAuthorizationFailure, authorized_tool,
+    trusted_identity_scope,
 )
 
 
 def identity(role="EMPLOYEE", status="Active", employee_id="EMP-0001"):
     return EmployeeIdentity(employee_id=employee_id, role=role, employment_status=status)
+
+
+@contextmanager
+def resolved_scope(value):
+    """Test seam: emulate the backend resolver, while exercising scope resolution."""
+    with patch.object(guard, "resolve_simulated_identity", return_value=value):
+        with trusted_identity_scope(value.employee_id):
+            yield
 
 
 @pytest.fixture
@@ -31,32 +42,46 @@ def trusted_records(monkeypatch):
     monkeypatch.setattr(engine, "get_employee_manager_id", lambda emp: {"EMP-0002": "EMP-0001", "EMP-0003": "EMP-9999"}.get(emp))
 
 
-def test_authorized_tool_checks_before_execution_exactly_once(trusted_records):
+def test_authorized_tool_checks_before_execution_exactly_once(trusted_records, monkeypatch):
     calls = []
+    order = []
+    engine_calls = []
+    real_authorize = guard.authorize
+
+    def spy(request):
+        engine_calls.append(request)
+        order.append("authorize")
+        return real_authorize(request)
+    monkeypatch.setattr(guard, "authorize", spy)
 
     @authorized_tool(ResourceType.EXPENSE, Operation.READ)
     def expense_tool(resource_id):
         calls.append(resource_id)
+        order.append("tool")
         return "result"
 
-    with trusted_identity_scope(identity()):
+    with resolved_scope(identity()):
         assert expense_tool(resource_id="EXP-OWN") == "result"
     assert calls == ["EXP-OWN"]
+    assert len(engine_calls) == 1 and order == ["authorize", "tool"]
 
 
-def test_denials_never_execute_tool(trusted_records):
+def test_denials_never_execute_tool_and_authorize_once(trusted_records, monkeypatch):
     calls = []
+    engine_calls = []
+    real_authorize = guard.authorize
+    monkeypatch.setattr(guard, "authorize", lambda request: (engine_calls.append(request), real_authorize(request))[1])
 
     @authorized_tool(ResourceType.EXPENSE, Operation.READ)
     def tool(resource_id):
         calls.append(resource_id)
         return "result"
 
-    with trusted_identity_scope(identity()):
+    with resolved_scope(identity()):
         with pytest.raises(ToolAuthorizationDenied) as exc:
             tool(resource_id="EXP-OTHER")
     assert exc.value.reason_code is AuthorizationReason.OWNERSHIP_REQUIRED
-    assert calls == []
+    assert calls == [] and len(engine_calls) == 1
 
 
 @pytest.mark.parametrize("role,status,resource,operation,rid,reason", [
@@ -74,7 +99,7 @@ def test_policy_regressions_through_tool_guard(trusted_records, role, status, re
     def tool(resource_id=None):
         calls.append(True)
 
-    with trusted_identity_scope(identity(role, status)):
+    with resolved_scope(identity(role, status)):
         with pytest.raises(ToolAuthorizationDenied) as exc:
             tool(resource_id=rid)
     assert exc.value.reason_code is reason and not calls
@@ -88,9 +113,9 @@ def test_on_leave_own_read_and_manager_direct_report_allowed(trusted_records):
         read_calls.append(resource_id)
         return resource_id
 
-    with trusted_identity_scope(identity(status="On Leave")):
+    with resolved_scope(identity(status="On Leave")):
         assert read_expense("EXP-OWN") == "EXP-OWN"
-    with trusted_identity_scope(identity("MANAGER")):
+    with resolved_scope(identity("MANAGER")):
         assert read_expense("EXP-REPORT") == "EXP-REPORT"
     assert len(read_calls) == 2
 
@@ -104,13 +129,13 @@ def test_lookup_failure_and_unexpected_engine_failure_block_execution(trusted_re
         return "success"
 
     monkeypatch.setattr(engine, "get_trusted_resource", lambda *_: (_ for _ in ()).throw(RuntimeError("private DB details")))
-    with trusted_identity_scope(identity()):
+    with resolved_scope(identity()):
         with pytest.raises(ToolAuthorizationDenied) as exc:
             tool("EXP-OWN")
     assert exc.value.reason_code is AuthorizationReason.LOOKUP_FAILURE and not calls
 
     monkeypatch.setattr(guard, "authorize", lambda *_: (_ for _ in ()).throw(RuntimeError("engine failure")))
-    with trusted_identity_scope(identity()):
+    with resolved_scope(identity()):
         with pytest.raises(ToolAuthorizationFailure, match="could not be completed") as failure:
             tool("EXP-OWN")
         assert "engine failure" not in str(failure.value)
@@ -126,12 +151,102 @@ def test_missing_context_and_identity_spoofing_are_denied(trusted_records):
 
     with pytest.raises(TrustedIdentityMissing):
         ticket_create("Help")
-    with trusted_identity_scope(identity()):
+    with resolved_scope(identity()):
         with pytest.raises(UntrustedIdentityArgument):
             ticket_create("Help", role="SYSTEM_ADMIN")
         with pytest.raises(UntrustedIdentityArgument):
             ticket_create("Help", identity=identity("SYSTEM_ADMIN"))
     assert calls == []
+
+
+@pytest.mark.parametrize("key,value", [
+    ("identity", identity("SYSTEM_ADMIN")), ("role", "SYSTEM_ADMIN"),
+    ("manager_id", "EMP-9999"), ("employment_status", "Active"),
+    ("employee_id", "EMP-9999"),
+])
+def test_all_requester_identity_arguments_are_rejected(trusted_records, key, value):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, metadata=None):
+        calls.append(title)
+
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument):
+            create_ticket("Support", **{key: value})
+    assert not calls
+
+
+def test_nested_identity_arguments_rejected_and_target_employee_is_authorized(trusted_records, monkeypatch):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, metadata=None):
+        calls.append(title)
+
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument):
+            create_ticket("Support", metadata={"employee_id": "EMP-9999"})
+    assert not calls
+
+    profile = {
+        "employee_id": "EMP-0003", "full_name": "Target", "department": "IT",
+        "job_title": "Engineer", "manager_id": None, "employment_status": "Active",
+        "email": "target@example.test", "location": "Pune", "joining_date": "2022-01-01", "role": "Employee",
+    }
+    monkeypatch.setattr(engine, "get_trusted_resource", lambda *_: profile)
+
+    @authorized_tool(ResourceType.EMPLOYEE_PROFILE, Operation.READ, resource_id_arg="target_employee_id", fields_arg="fields")
+    def employee_lookup(target_employee_id, fields):
+        calls.append(target_employee_id)
+        return target_employee_id
+
+    with resolved_scope(identity("HR_ADMIN", employee_id="EMP-0001")):
+        assert employee_lookup(target_employee_id="EMP-0003", fields=["full_name"]) == "EMP-0003"
+    assert calls == ["EMP-0003"]
+
+
+def test_scope_resolves_identity_and_rejects_arbitrary_identity_object(monkeypatch):
+    with pytest.raises(TrustedIdentityResolutionFailure):
+        with trusted_identity_scope(identity()):
+            pass
+    monkeypatch.setattr(guard, "resolve_simulated_identity", lambda _: {"role": "SYSTEM_ADMIN"})
+    with pytest.raises(TrustedIdentityResolutionFailure):
+        with trusted_identity_scope("EMP-0001"):
+            pass
+
+
+def test_identity_scope_resets_after_exit_and_is_nested(monkeypatch):
+    monkeypatch.setattr(guard, "resolve_simulated_identity", lambda employee_id: {
+        "EMP-0001": identity("EMPLOYEE", employee_id="EMP-0001"),
+        "EMP-0002": identity("MANAGER", employee_id="EMP-0002"),
+    }[employee_id])
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket():
+        return "called"
+
+    with trusted_identity_scope("EMP-0001"):
+        with trusted_identity_scope("EMP-0002"):
+            assert create_ticket() == "called"
+        assert create_ticket() == "called"
+    with pytest.raises(TrustedIdentityMissing):
+        create_ticket()
+
+
+def test_strict_argument_binding_rejects_missing_and_unexpected_arguments(trusted_records):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(title, description):
+        calls.append(True)
+
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument, match="invalid"):
+            create_ticket("Support")
+        with pytest.raises(UntrustedIdentityArgument, match="invalid"):
+            create_ticket("Support", "Details", unexpected=True)
+        assert create_ticket("Support", "Details") is None
+    assert calls == [True]
 
 
 def test_untrusted_employee_id_argument_does_not_override_owner(trusted_records):
@@ -142,20 +257,24 @@ def test_untrusted_employee_id_argument_does_not_override_owner(trusted_records)
         calls.append(True)
         return expense_id
 
-    with trusted_identity_scope(identity()):
-        with pytest.raises(ToolAuthorizationDenied) as exc:
+    with resolved_scope(identity()):
+        with pytest.raises(UntrustedIdentityArgument):
             lookup("EXP-OTHER", employee_id="EMP-0001")
-    assert exc.value.reason_code is AuthorizationReason.OWNERSHIP_REQUIRED and not calls
+    assert not calls
 
 
-def test_tool_guard_supports_async_operations(trusted_records):
+def test_tool_guard_supports_async_operations(trusted_records, monkeypatch):
     calls = []
+    engine_calls = []
+    real_authorize = guard.authorize
+    monkeypatch.setattr(guard, "authorize", lambda request: (engine_calls.append(request), real_authorize(request))[1])
 
     @authorized_tool(ResourceType.EXPENSE, Operation.READ)
     async def tool(resource_id):
         calls.append(resource_id)
         return "done"
 
-    with trusted_identity_scope(identity()):
+    with resolved_scope(identity()):
         assert asyncio.run(tool("EXP-OWN")) == "done"
     assert calls == ["EXP-OWN"]
+    assert len(engine_calls) == 1

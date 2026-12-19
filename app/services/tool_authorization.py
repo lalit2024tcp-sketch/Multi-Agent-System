@@ -18,12 +18,13 @@ from app.schemas.authorization import (
 )
 from app.schemas.identity import EmployeeIdentity
 from app.services.authorization import authorize
+from app.services.identity_resolution import resolve_simulated_identity
 
 F = TypeVar("F", bound=Callable[..., Any])
 _current_identity: ContextVar[EmployeeIdentity | None] = ContextVar(
     "backend_trusted_employee_identity", default=None
 )
-_IDENTITY_ARGUMENTS = frozenset({"identity", "role", "manager_id", "employment_status"})
+_IDENTITY_ARGUMENTS = frozenset({"employee_id", "identity", "role", "manager_id", "employment_status"})
 
 
 class ToolAuthorizationDenied(Exception):
@@ -47,20 +48,27 @@ class ToolAuthorizationFailure(Exception):
     """Unexpected authorization evaluation failure with no internal details."""
 
 
-def _validate_resolved_identity(identity: EmployeeIdentity) -> EmployeeIdentity:
-    if not isinstance(identity, EmployeeIdentity):
-        raise TypeError("Backend identity context requires EmployeeIdentity")
-    return EmployeeIdentity.model_validate(identity)
+class TrustedIdentityResolutionFailure(Exception):
+    """Backend identity could not be resolved or validated for tool execution."""
 
 
 @contextmanager
-def trusted_identity_scope(identity: EmployeeIdentity) -> Iterator[None]:
-    """Bind an already backend-resolved identity for trusted orchestration code.
+def trusted_identity_scope(simulated_employee_id: str) -> Iterator[None]:
+    """Resolve and bind identity from the simulated selector at the backend boundary.
 
-    This is an in-process trust boundary, not authentication. Only backend code that
-    has completed identity resolution should establish this scope.
+    Callers provide only an employee ID selector. All identity attributes come from
+    `resolve_simulated_identity`; a caller-provided EmployeeIdentity is not accepted.
+    This is an in-process simulated boundary, not authentication.
     """
-    validated = _validate_resolved_identity(identity)
+    try:
+        if not isinstance(simulated_employee_id, str):
+            raise TypeError("Only an employee ID selector is accepted")
+        identity = resolve_simulated_identity(simulated_employee_id)
+        if not isinstance(identity, EmployeeIdentity):
+            raise TypeError("Unexpected identity result")
+        validated = EmployeeIdentity.model_validate(identity)
+    except Exception as exc:
+        raise TrustedIdentityResolutionFailure("Backend identity could not be resolved") from exc
     token: Token[EmployeeIdentity | None] = _current_identity.set(validated)
     try:
         yield
@@ -71,7 +79,10 @@ def trusted_identity_scope(identity: EmployeeIdentity) -> Iterator[None]:
 def _reject_identity_arguments(values: dict[str, Any]) -> None:
     def walk(value: Any) -> bool:
         if isinstance(value, dict):
-            return any(key in _IDENTITY_ARGUMENTS or walk(item) for key, item in value.items())
+            return any(
+                isinstance(key, str) and key.casefold() in _IDENTITY_ARGUMENTS or walk(item)
+                for key, item in value.items()
+            )
         if isinstance(value, (list, tuple)):
             return any(walk(item) for item in value)
         return False
@@ -131,7 +142,7 @@ def authorized_tool(
 
         def get_bound(args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
             try:
-                return dict(function_signature.bind_partial(*args, **kwargs).arguments)
+                return dict(function_signature.bind(*args, **kwargs).arguments)
             except TypeError as exc:
                 raise UntrustedIdentityArgument("Tool arguments are invalid") from exc
 
