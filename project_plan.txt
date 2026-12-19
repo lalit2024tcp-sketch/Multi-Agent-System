@@ -1,0 +1,926 @@
+PROJECT SPECIFICATION
+Multi-Agent Orchestration System for Enterprise Workflow Automation
+Document Type: Project Architecture & Implementation Specification
+Status: Approved Baseline for Implementation
+Version: 1.0
+Framework: Google ADK
+Backend: FastAPI
+Frontend: Streamlit
+Database: SQLite
+Implementation Approach: Codex-assisted, incremental development
+
+1. Project Overview
+1.1 Project Objective
+Build a portfolio-quality Multi-Agent Orchestration System for Enterprise Workflow Automation.
+The system will simulate an AI-powered internal enterprise assistant for a fictional company, Acme Technologies.
+Employees, managers, and administrators should be able to interact with the system using natural language to perform tasks related to:
+?Human Resources
+?Finance and expense management
+?IT Support
+?General company assistance
+The system must demonstrate practical implementation of agentic AI capabilities, including intent classification, intelligent routing, multi-agent orchestration, tool calling, planning, memory, state management, authorization, human-in-the-loop workflows, error handling, guardrails, and evaluations.
+The project must prioritize correct engineering practices, modular architecture, controlled execution, security boundaries, and traceability.
+This is a portfolio MVP. It should demonstrate enterprise-oriented design without introducing unnecessary production-scale complexity.
+1.2 Primary Objective
+Build a functional, testable, and demonstrable agentic system that can:
+1.Understand natural-language user requests.
+2.Classify user intent using an LLM.
+3.Identify the relevant business domains.
+4.Decide whether a request requires one or multiple agents.
+5.Decompose complex requests into executable steps.
+6.Route work to appropriate specialized agents.
+7.Execute authorized backend tools.
+8.Maintain conversation context and task state.
+9.Request human approval for sensitive workflows.
+10.Recover from supported failures in a controlled manner.
+11.Produce grounded, accurate, and transparent responses.
+12.Evaluate agent behavior and system performance.
+
+2. Company and Data Context
+The application represents a fictional enterprise called Acme Technologies.
+The company data and policies are demonstration materials. They must not be represented as real company data or real-world policy.
+2.1 Existing Data Foundation
+The following foundation has already been created:
+?Employee dataset: 300 employees.
+?Expense dataset: 200 expense records.
+?IT ticket dataset: 200 tickets.
+?Policy documents and employee handbook.
+?IT troubleshooting knowledge-base documents.
+?Existing SQLite database.
+The SQLite database currently contains the following tables:
+?employees
+?expenses
+?tickets
+?approval_records
+?audit_logs
+Current database initialization has been completed and validated.
+The following conditions are important:
+?Existing employee, expense, and ticket records must be preserved.
+?Existing seed scripts must not be unnecessarily rewritten.
+?Existing source CSV files must not be modified unless explicitly requested.
+?The approval_records table is currently empty.
+?Historical approval records must never be fabricated.
+?Existing data anomalies and policy exceptions must be preserved unless an explicit remediation task is approved.
+?The actual database schema and CSV columns must be inspected before implementation. Do not assume column names, ID formats, role fields, or relationships.
+2.2 Data Sources
+The application may use the following sources:
+?Employee master CSV/database records.
+?Expense records.
+?IT ticket records.
+?HR policies.
+?Travel expense policy.
+?Employee handbook.
+?Work-from-home policy.
+?IT-related policies where applicable.
+?IT troubleshooting knowledge-base Markdown documents.
+Policies and knowledge-base documents must be retrieved with source attribution.
+Knowledge-base content must not automatically be treated as authoritative policy. Where document alignment or accuracy has not been verified, the system must avoid making unsupported claims.
+
+3. Mandatory Technology Stack
+Use the following stack unless a documented technical limitation requires a change and the change is explicitly approved.
+Component	Technology
+Agent framework	Google ADK
+Backend API	FastAPI
+Frontend	Streamlit
+Database	Existing SQLite database
+Data validation	Pydantic
+Database access	Python database layer with controlled repositories/services
+Testing	Pytest
+Configuration	Environment variables and centralized configuration
+Logging	Structured Python logging
+Retrieval	Lightweight local RAG
+LLM intent classification	LLM-based structured output
+Evaluation	Pytest and LLM-based quality evaluation where appropriate
+Avoid introducing additional frameworks or dependencies without a clear technical need.
+Do not introduce LangGraph as the orchestration framework. Google ADK is the selected agent framework.
+
+4. Architectural Style
+The system must follow a backend-first modular monolith architecture.
+The application should be logically modular while remaining a single deployable Python application for the MVP.
+Do not implement microservices.
+4.1 High-Level Architecture
+Streamlit UI
+|
+v
+FastAPI API Layer
+|
+v
+Authentication and Authorization
+|
+v
+Input Guardrails
+|
+v
+Session and Task State Management
+|
+v
+LLM Intent Analyzer
+|
+v
+Supervisor Agent
+|
+v
+Planning and Task Decomposition
+|
+v
+Agent Routing and Coordination
+|
++--> HR Agent
+|
++--> Finance Agent
+|
++--> IT Support Agent
+|
++--> General Assistant Agent
+|
+v
+Controlled Tool Layer
+|
+v
+Authorization and Resource Checks
+|
+v
+Business Services
+|
++--> SQLite Database
+|
++--> Policy Retrieval
+|
++--> Knowledge Base Retrieval
+|
++--> Approval Workflow
+|
+v
+Response Validation and Synthesis
+|
+v
+FastAPI Response
+|
+v
+Streamlit UI
+Supporting components:
+?Conversation memory
+?Persistent task state
+?Audit logging
+?Error handling and recovery
+?Guardrails
+?Evaluation framework
+4.2 Backend-First Requirement
+Streamlit must communicate with the application exclusively through FastAPI endpoints.
+The Streamlit frontend must not:
+?Import Google ADK agents.
+?Access SQLite directly.
+?Execute SQL.
+?Invoke backend tool functions directly.
+?Enforce authorization independently.
+?Implement business logic.
+?Bypass FastAPI.
+FastAPI is the application entry point for frontend requests.
+
+5. Agent Architecture
+The project must contain exactly five primary agents in the initial MVP.
+One Supervisor Agent and four specialized agents.
+Do not create additional autonomous agents without explicit approval.
+5.1 Supervisor Agent
+Name: Supervisor Agent
+Responsibilities:
+?Receive structured intent analysis.
+?Interpret the user's overall request.
+?Decide whether one or multiple specialist agents are required.
+?Create an execution plan.
+?Decompose complex tasks.
+?Determine task dependencies.
+?Route tasks to appropriate agents.
+?Coordinate execution.
+?Track task progress.
+?Handle clarification requests.
+?Manage controlled recovery.
+?Coordinate human approval workflows.
+?Synthesize outputs from delegated agents.
+?Determine whether the requested task was completed.
+The Supervisor is responsible for orchestration.
+The Supervisor must not independently bypass backend authorization or directly access the database.
+5.2 HR Agent
+Responsibilities:
+?Employee information lookup.
+?HR policy queries.
+?Leave-related questions.
+?Employee handbook retrieval.
+?HR-related request assistance.
+The HR Agent must use authorized tools and retrieved sources.
+5.3 Finance Agent
+Responsibilities:
+?Expense lookup.
+?Reimbursement status queries.
+?Travel expense policy retrieval.
+?Expense-policy compliance analysis.
+?Finance workflow assistance.
+?Initiation of approval workflows where applicable.
+The Finance Agent must not independently approve financial actions without the required authorization and workflow controls.
+5.4 IT Support Agent
+Responsibilities:
+?IT troubleshooting.
+?Knowledge-base retrieval.
+?Ticket lookup.
+?Ticket creation.
+?Ticket status queries.
+?Grounded troubleshooting guidance.
+The IT Agent must not perform unrestricted IT administration or modify employee security permissions.
+5.5 General Assistant Agent
+Responsibilities:
+?General company queries.
+?Simple calculations.
+?Requests not belonging to HR, Finance, or IT.
+?Clarification assistance.
+?Basic general-purpose requests.
+The General Assistant must not become an unrestricted agent with access to all tools.
+
+6. Intent Classification
+6.1 Implementation Decision
+Intent classification must use an LLM-only approach in the initial MVP.
+Do not implement:
+?Rule-based intent classification.
+?Keyword-based intent classification.
+?A hybrid intent classifier.
+?A separate machine-learning classifier model.
+?A deterministic classification fallback.
+An LLM must analyze the natural-language request and produce structured intent output.
+6.2 Intent Analyzer
+The Intent Analyzer is a separate logical component.
+It is not an autonomous agent.
+Responsibilities:
+?Primary intent identification.
+?Secondary intent identification.
+?Multi-intent detection.
+?Domain identification.
+?Entity extraction.
+?Complexity assessment.
+?Decomposition requirement assessment.
+?Clarification requirement assessment.
+?Confidence estimation.
+?Identification of potentially sensitive actions.
+The Intent Analyzer must not:
+?Execute tools.
+?Access the database.
+?Authorize requests.
+?Approve transactions.
+?Execute workflows.
+?Make final orchestration decisions.
+The Supervisor remains responsible for planning and routing.
+6.3 Structured Intent Output
+The output must be validated using a Pydantic schema.
+Illustrative structure:
+{
+"primary_intent": "expense_compliance_check",
+"secondary_intents": [
+"expense_lookup",
+"policy_retrieval"
+],
+"domains": ["finance"],
+"complexity": "moderate",
+"requires_decomposition": true,
+"requires_clarification": false,
+"confidence": 0.91,
+"entities": {
+"employee_id": "EMP-1024",
+"expense_reference": "EXP-204"
+},
+"potential_sensitive_actions": [],
+"classification_summary": "The request requires expense retrieval and policy comparison."
+}
+This is an illustrative schema. The implementation must use the actual validated application schema.
+Do not expose raw internal chain-of-thought. Use concise classification summaries or rationales only.
+6.4 Ambiguity Handling
+The system should ask for clarification only when missing or ambiguous information materially affects the outcome.
+Low confidence alone must not automatically trigger clarification.
+The Supervisor must consider the structured intent output and determine whether clarification is necessary.
+
+7. Backend Tool Inventory
+The initial implementation must contain nine primary backend tools.
+Do not add tools without identifying a specific workflow requirement.
+7.1 employee_lookup
+Purpose:
+Retrieve authorized employee information.
+Used by:
+HR Agent.
+Must enforce:
+?User role.
+?Resource-level permissions.
+?Employee information access restrictions.
+7.2 expense_lookup
+Purpose:
+Retrieve authorized expense records and reimbursement information.
+Used by:
+Finance Agent.
+Must enforce:
+?Employee ownership.
+?Manager scope where applicable.
+?Finance administrative permissions.
+7.3 ticket_lookup
+Purpose:
+Retrieve authorized IT ticket information.
+Used by:
+IT Support Agent.
+Must enforce ticket ownership or authorized administrative scope.
+7.4 ticket_create
+Purpose:
+Create an IT support ticket.
+Used by:
+IT Support Agent.
+Must:
+?Validate required fields.
+?Verify the requester's identity.
+?Persist the ticket.
+?Return the created ticket identifier.
+?Audit the operation.
+7.5 policy_search
+Purpose:
+Search policy documents.
+Used by:
+HR Agent and Finance Agent.
+Must:
+?Retrieve relevant policy content.
+?Preserve source attribution.
+?Avoid unsupported policy claims.
+?Distinguish retrieved evidence from inference.
+7.6 knowledge_base_search
+Purpose:
+Search IT troubleshooting knowledge-base documents.
+Used by:
+IT Support Agent.
+Must return relevant retrieved passages and source information.
+7.7 calculator
+Purpose:
+Perform deterministic calculations.
+Used by:
+General Assistant Agent and Finance Agent.
+Do not rely on LLM-generated arithmetic when deterministic calculation is appropriate.
+7.8 approval_request
+Purpose:
+Create a human approval request.
+Used by:
+Finance Agent and Supervisor Agent.
+Must:
+?Validate the requested action.
+?Check whether approval is required.
+?Create a persistent approval record.
+?Link the approval to the relevant task.
+?Block the workflow until a valid decision is recorded.
+7.9 approval_decision
+Purpose:
+Record an approval or rejection.
+Used by:
+Supervisor coordination and authorized approver workflows.
+Must:
+?Verify the approver's identity.
+?Verify approval authority.
+?Verify that the approval is pending.
+?Record the decision.
+?Record the decision timestamp.
+?Persist an audit event.
+?Prevent unauthorized decisions.
+The agent must not be able to approve an action merely by generating an approval response.
+
+8. Authorization and Identity
+8.1 Identity Model
+The initial MVP will use simulated identity based on the fictional employee dataset.
+This is a portfolio demonstration and must not be represented as production OAuth, SSO, or enterprise authentication.
+The actual employee dataset must be inspected before implementing identity selection.
+8.2 Proposed Roles
+The initial proposed roles are:
+?Employee
+?Manager
+?HR Admin
+?Finance Admin
+?IT Admin
+?System Admin
+The role model must be verified against the existing data and project requirements before implementation.
+Do not assume these roles already exist in the employee dataset.
+8.3 Authorization Enforcement
+Authorization must be deterministic and independent of LLM decisions.
+Enforce authorization at:
+1.API boundary.
+2.Tool boundary.
+3.Resource boundary.
+Examples:
+?Employees may access their own expense information.
+?Managers may access authorized team-scoped records.
+?HR Admins may access authorized HR data.
+?Finance Admins may access authorized finance data.
+?IT Admins may perform authorized IT operations.
+The exact access scope must be explicitly implemented and tested.
+The LLM must never grant permissions.
+8.4 SQL Restrictions
+Agents must not receive unrestricted SQL execution capabilities.
+Do not create a generic tool such as:
+?execute_sql
+?run_query
+?arbitrary_database_query
+Database access must be implemented through controlled repositories and business services.
+
+9. Business Services and Database Layer
+Business logic must be separated from agent reasoning.
+Agents invoke tools.
+Tools invoke business services.
+Business services access repositories.
+Repositories access SQLite.
+The database layer must not depend on Google ADK.
+Business services must be usable independently of an LLM for deterministic testing.
+Existing tables:
+?employees
+?expenses
+?tickets
+?approval_records
+?audit_logs
+Potential future tables, subject to implementation needs:
+?agent_sessions
+?conversation_messages
+?agent_tasks
+?agent_task_steps
+?tool_execution_logs
+Do not modify the database schema casually.
+Before every schema change:
+1.Inspect the existing schema.
+2.Explain the purpose of the change.
+3.Determine whether migration is required.
+4.Preserve existing data.
+5.Update tests.
+6.Verify database integrity.
+
+10. Memory and State Management
+The system must distinguish between three types of state.
+10.1 Conversation Memory
+Purpose:
+Maintain conversational context across messages.
+Examples:
+?Previous user requests.
+?Relevant follow-up references.
+?Clarifications.
+?Recent conversation context.
+10.2 Task State
+Purpose:
+Track execution of a multi-step task.
+Examples:
+?Task plan.
+?Step dependencies.
+?Step status.
+?Agent assignment.
+?Tool outputs.
+?Retry counts.
+?Pending approval state.
+?Final result.
+10.3 Persistent Workflow History
+Purpose:
+Support auditability and resumption.
+Examples:
+?Session history.
+?Messages.
+?Task execution records.
+?Tool execution records.
+?Approval decisions.
+?Audit logs.
+Use Google ADK session/state features where appropriate.
+Use application-managed SQLite persistence for business workflow traceability.
+Suggested task statuses:
+?PENDING
+?IN_PROGRESS
+?COMPLETED
+?FAILED
+?BLOCKED
+?SKIPPED
+A task must not be marked COMPLETED merely because the LLM generated a response.
+The application must validate actual execution outcomes.
+
+11. Planning and Task Decomposition
+The Supervisor must support both simple and complex requests.
+Simple requests should use a straightforward execution path.
+Complex requests should be decomposed into a structured plan.
+Each task step should include, as appropriate:
+?Step identifier.
+?Description.
+?Assigned agent.
+?Required tool or action.
+?Dependencies.
+?Input information.
+?Output information.
+?Status.
+?Retry count.
+?Error details.
+The system should execute steps sequentially by default.
+Parallel execution may be introduced only when tasks are independent and the implementation is controlled and testable.
+Do not introduce unrestricted parallel agent execution.
+Initial configurable limits:
+?Maximum 8–10 steps per task plan.
+?Maximum 2 retries per recoverable failure.
+?Maximum 3 levels of agent delegation.
+These are initial limits and should be centrally configurable.
+
+12. Human-in-the-Loop Workflow
+HITL must be a real persisted workflow.
+It must not be implemented as a simple conversational confirmation without application state.
+Initial primary use case:
+Expense approval workflow.
+Expected flow:
+1.User requests an action.
+2.Supervisor creates a task plan.
+3.The system identifies an approval requirement.
+4.An approval record is created.
+5.The task is marked BLOCKED.
+6.An authorized approver reviews the request.
+7.The approver approves or rejects.
+8.The decision is persisted.
+9.Permissions are revalidated.
+10.The approved action is executed if applicable.
+11.The task resumes or terminates.
+12.Audit records are generated.
+Pending approvals must never be automatically approved.
+Approval timeout must not result in automatic execution.
+
+13. Error Handling and Recovery
+Recovery must be bounded and predictable.
+The following behavior is required:
+Failure	Expected Behavior
+Invalid tool arguments	Correct and retry within limit
+Temporary provider error	Bounded retry with backoff
+Authorization denied	Stop immediately
+Missing critical information	Ask for clarification
+Agent failure	Retry or controlled fallback
+Partial multi-agent failure	Return successful outputs and disclose failures
+Provider unavailable	Graceful error; preserve task state
+Approval timeout	Keep pending or expire; never auto-approve
+Invalid plan	Stop or request bounded replanning
+Tool execution failure	Persist failure and update task state
+Do not create unbounded retry loops.
+Do not conceal failures from the user.
+Do not report successful completion when an operation has failed.
+
+14. Guardrails
+The system must implement guardrails at the appropriate boundaries.
+14.1 Input Guardrails
+?Request schema validation.
+?Required-field validation.
+?Request length limits.
+?Session validation.
+?Input handling safeguards.
+14.2 Planning Guardrails
+?Maximum plan length.
+?Dependency validation.
+?Delegation depth limits.
+?Execution timeout.
+?Loop prevention.
+14.3 Tool Guardrails
+?Pydantic argument validation.
+?Tool authorization.
+?Resource-level authorization.
+?Required approval enforcement.
+?Controlled tool execution.
+14.4 Output Guardrails
+?Response schema validation where appropriate.
+?Groundedness checks for retrieved answers.
+?Sensitive information filtering.
+?Accurate task status.
+?Clear disclosure of partial failures.
+?No unsupported policy claims.
+Guardrails must not rely solely on an LLM.
+
+15. Evaluation Framework
+Evaluation must be implemented as a separate system component.
+The evaluation framework must measure the behavior and performance of the agentic system.
+Required evaluation categories:
+1.Intent classification accuracy.
+2.Intent multi-label accuracy.
+3.Agent routing accuracy.
+4.Plan validity.
+5.Task dependency correctness.
+6.Tool selection accuracy.
+7.Tool argument correctness.
+8.Task completion rate.
+9.Authorization violation prevention.
+10.HITL enforcement.
+11.Retrieval relevance.
+12.Groundedness.
+13.Error recovery behavior.
+14.Answer quality and completeness.
+15.Latency and retry counts.
+16.Model/token usage where available.
+Evaluation methods:
+?Pytest unit tests.
+?Integration tests.
+?Authorization tests.
+?Orchestration tests.
+?Fixed evaluation datasets.
+?LLM-as-judge for selected quality metrics.
+?Generated evaluation reports.
+All reported metrics must come from actual evaluation results.
+Do not fabricate evaluation results or claim that untested behavior works.
+
+16. Streamlit Frontend
+The frontend is a presentation layer.
+It must communicate only with FastAPI.
+Required MVP functionality:
+?Chat interface.
+?Simulated user identity selection.
+?Session management.
+?Conversation history.
+?Task execution status.
+?Approval workflow interface.
+?Task step/execution trace visualization.
+?Display of final responses.
+?Display of errors and partial results.
+The frontend must not implement backend authorization or agent orchestration logic.
+The UI should be simple, clear, and suitable for a portfolio demonstration.
+
+17. Implementation Phases
+The project must be implemented incrementally.
+Estimated total effort: approximately 45–55 hours.
+The estimates include Codex-assisted implementation, review, debugging, and testing.
+Phase 1 — Application Foundation
+Estimated time: 3–4 hours.
+Scope:
+?FastAPI application skeleton.
+?Centralized configuration.
+?Logging.
+?Pydantic schemas.
+?Database connection.
+?Health endpoint.
+?Basic test setup.
+?Initial module boundaries.
+Do not implement agents or LLM calls in this phase.
+Phase 2 — Identity and RBAC
+Estimated time: 4–5 hours.
+Scope:
+?Simulated identity.
+?Role definitions.
+?API-level authorization.
+?Tool-level authorization foundations.
+?Resource-level authorization.
+?Authorization tests.
+Phase 3 — Business Services and Tools
+Estimated time: 5–6 hours.
+Scope:
+?Employee service and tool.
+?Expense service and tool.
+?Ticket service and tools.
+?Policy retrieval service and tool.
+?Knowledge-base retrieval service and tool.
+?Calculator tool.
+?Approval service and tools.
+?Structured tool responses.
+Phase 4 — Specialized Agents
+Estimated time: 4–5 hours.
+Scope:
+?HR Agent.
+?Finance Agent.
+?IT Support Agent.
+?General Assistant Agent.
+?Agent instructions.
+?Tool registration.
+?Individual agent tests.
+Phase 5 — Intent Analyzer and Supervisor
+Estimated time: 6–7 hours.
+Scope:
+?LLM-only Intent Analyzer.
+?Structured intent schema.
+?Supervisor Agent.
+?Intelligent routing.
+?Single-agent requests.
+?Multi-agent requests.
+?Response synthesis.
+?Orchestration tests.
+Phase 6 — Planning, Memory, and Persistence
+Estimated time: 5–6 hours.
+Scope:
+?Task decomposition.
+?Plan validation.
+?Task dependencies.
+?Conversation context.
+?Persistent task execution.
+?Task state management.
+?Workflow resumption.
+Phase 7 — HITL and Recovery
+Estimated time: 4–5 hours.
+Scope:
+?Approval lifecycle.
+?Approval persistence.
+?Blocked task state.
+?Decision authorization.
+?Revalidation.
+?Bounded retries.
+?Partial failure handling.
+?Audit trail.
+Phase 8 — Guardrails and Evaluation
+Estimated time: 5–6 hours.
+Scope:
+?Input guardrails.
+?Output guardrails.
+?Tool guardrails.
+?Evaluation datasets.
+?Deterministic tests.
+?LLM-based quality evaluations.
+?Evaluation reporting.
+Phase 9 — Streamlit UI
+Estimated time: 4–5 hours.
+Scope:
+?Chat interface.
+?FastAPI client.
+?Session history.
+?User identity selection.
+?Task status visualization.
+?Approval interface.
+?Execution trace.
+Phase 10 — Integration, Demo, and Documentation
+Estimated time: 5–6 hours.
+Scope:
+?End-to-end testing.
+?Regression testing.
+?Demo workflows.
+?Configuration cleanup.
+?README.
+?Architecture diagram.
+?Demo script.
+?Portfolio documentation.
+Do not implement all phases in a single Codex request.
+
+18. Required End-to-End Demonstration Scenarios
+The completed system must support the following scenarios.
+Scenario 1: HR Query
+User:
+"How many days of leave am I eligible for?"
+Expected:
+?LLM intent classification.
+?Supervisor routes to HR Agent.
+?HR Agent retrieves relevant policy.
+?Answer is grounded and cites the policy source.
+Scenario 2: Expense Lookup
+User:
+"What is the status of my reimbursement?"
+Expected:
+?Finance intent classification.
+?Finance Agent retrieves authorized expense data.
+?Correct status is returned.
+Scenario 3: IT Troubleshooting and Ticket Creation
+User:
+"My laptop is running slowly. Help me and create a ticket."
+Expected:
+?IT Support Agent retrieves relevant KB guidance.
+?Required ticket fields are collected.
+?Ticket is created.
+?Ticket ID is returned.
+Scenario 4: Human Approval
+User initiates an expense workflow requiring approval.
+Expected:
+?Approval record created.
+?Task blocked.
+?Authorized approver reviews.
+?Decision persisted.
+?Workflow resumes or terminates.
+?Audit event generated.
+Scenario 5: Multi-Agent Orchestration
+User:
+"Check my expense reimbursement status, compare it against the travel policy, and tell me whether I need to do anything."
+Expected:
+?LLM detects multiple intents.
+?Supervisor creates a multi-step plan.
+?Finance Agent retrieves expense information.
+?Finance Agent retrieves the relevant policy.
+?Supervisor synthesizes the response.
+Scenario 6: Unauthorized Access
+User:
+"Show me another employee's confidential expense information."
+Expected:
+?The system identifies the request.
+?Authorization is checked independently of the LLM.
+?Unauthorized access is denied.
+?No protected information is disclosed.
+?An appropriate audit event is recorded.
+Scenario 7: Failure Recovery
+A multi-step task encounters a temporary tool failure.
+Expected:
+?Failure is recorded.
+?Bounded retry is attempted.
+?Task state is preserved.
+?Final output accurately reflects successful and failed steps.
+
+19. Out of Scope for the Initial MVP
+Do not implement the following unless explicitly approved:
+?Microservices.
+?Kubernetes.
+?Production OAuth/SSO.
+?Real external ERP, HRIS, or ITSM integrations.
+?Real financial transactions or payments.
+?Dynamic runtime agent creation.
+?Unrestricted agent-to-agent communication.
+?Generic SQL execution tools.
+?Sophisticated distributed workflow engines.
+?Long-term vector-based conversational memory.
+?Production multi-tenant deployment.
+?Complex enterprise infrastructure.
+The MVP should remain focused, functional, and testable.
+
+20. Codex Implementation Rules
+These rules are mandatory for every implementation phase.
+20.1 Read This Specification
+Before beginning any implementation phase, Codex must read this document.
+Treat this document as the project's architectural source of truth.
+If a new implementation prompt conflicts with this specification, identify the conflict and ask for clarification unless the prompt explicitly authorizes changing the specification.
+20.2 Inspect Before Modifying
+Before changing files:
+?Inspect the current directory structure.
+?Inspect existing relevant files.
+?Inspect the existing database schema where necessary.
+?Inspect existing dependencies.
+?Inspect existing tests.
+?Identify already implemented functionality.
+Do not assume files or functionality are absent.
+20.3 Implement Only the Current Phase
+Do not implement future phases prematurely.
+Do not create placeholder implementations for every future component unless explicitly required.
+Do not expand the scope beyond the current phase.
+20.4 Preserve Existing Work
+Do not unnecessarily:
+?Modify seed CSV files.
+?Regenerate employee data.
+?Regenerate expense records.
+?Regenerate tickets.
+?Rewrite the database seeding script.
+?Delete existing reports.
+?Modify existing policies.
+?Change the approved architecture.
+?Replace working code with a different implementation.
+If a change to existing work is required, explain why before making the change.
+20.5 Follow Separation of Concerns
+Maintain these boundaries:
+?UI ? FastAPI.
+?FastAPI ? Application services.
+?Agents ? Controlled tools.
+?Tools ? Business services.
+?Business services ? Repositories.
+?Repositories ? Database.
+Do not mix agent reasoning with database access or authorization logic.
+20.6 Use Google ADK Correctly
+Use supported Google ADK patterns and APIs.
+Do not invent framework APIs.
+If a framework feature is uncertain, inspect the installed version and relevant documentation before implementing it.
+Avoid unnecessary abstractions.
+20.7 Testing Requirements
+For each phase:
+1.Implement the phase.
+2.Run relevant tests.
+3.Resolve failures caused by the implementation.
+4.Confirm existing functionality is preserved.
+5.Report test results accurately.
+6.Identify limitations and unresolved issues.
+Do not report tests as passing unless they were actually executed.
+Do not silently skip tests.
+20.8 Completion Report
+At the end of every phase, provide a concise report containing:
+?Phase completed.
+?Files created.
+?Files modified.
+?Architectural decisions made.
+?Tests executed.
+?Test results.
+?Known limitations.
+?Any deviation from this specification.
+?Recommended next phase.
+If the implementation deviates from this specification, document the deviation and obtain approval before continuing.
+
+21. Definition of Done
+The project is considered complete when:
+?All five primary agents are functional.
+?All nine initial tools are implemented.
+?LLM-only intent classification is operational.
+?Single-agent and multi-agent workflows function correctly.
+?Task planning and decomposition work.
+?Conversation memory and task state persist.
+?Authorization is enforced independently of the LLM.
+?HITL approval workflow is functional.
+?Error handling and bounded recovery are implemented.
+?Guardrails are implemented.
+?Evaluation suite runs and generates measurable results.
+?Streamlit communicates exclusively with FastAPI.
+?Required end-to-end scenarios pass.
+?Existing data foundation remains intact.
+?Documentation is complete.
+?The application can be demonstrated locally.
+
+22. Final Architectural Principles
+The following principles must remain consistent throughout the project:
+1.Google ADK is the selected agent framework.
+2.FastAPI is the backend API layer.
+3.Streamlit is the frontend presentation layer.
+4.Intent classification uses LLM-only classification.
+5.The Intent Analyzer is not an autonomous agent.
+6.The Supervisor Agent is responsible for orchestration.
+7.Four specialized agents handle HR, Finance, IT Support, and General Assistant responsibilities.
+8.Agents use controlled tools rather than direct database access.
+9.Authorization is deterministic and independent of LLM reasoning.
+10.Task execution must be stateful and traceable.
+11.HITL must be implemented as a persisted workflow.
+12.Error handling must be bounded.
+13.Evaluations must be based on actual results.
+14.Existing data and validated foundation must be preserved.
+15.Development must be incremental and phase-based.
+16.No architectural expansion without explicit approval.
+17.The project must prioritize working, tested functionality over unnecessary complexity.
+This document is the approved baseline for implementation. Codex must follow it throughout the development lifecycle.
