@@ -137,14 +137,19 @@ def _authorize_tool(
     resource: ResourceType,
     operation: Operation,
     bound_arguments: dict[str, Any],
-    resource_id_arg: str | None,
+    resource_id_arg: str | None | Callable[[EmployeeIdentity, dict[str, Any]], str | None],
     fields_arg: str | None | Callable[[EmployeeIdentity, dict[str, Any]], list[str]],
 ) -> tuple[EmployeeIdentity, AuthorizationDecision]:
     identity = _current_identity.get()
     if identity is None:
         raise TrustedIdentityMissing("No trusted identity is bound for tool execution")
     _reject_identity_arguments(bound_arguments)
-    resource_id = bound_arguments.get(resource_id_arg) if resource_id_arg else None
+    try:
+        resource_id = resource_id_arg(identity, bound_arguments) if callable(resource_id_arg) else (
+            bound_arguments.get(resource_id_arg) if resource_id_arg else None
+        )
+    except Exception as exc:
+        raise ToolAuthorizationFailure("Tool authorization could not be completed") from exc
     fields = fields_arg(identity, bound_arguments) if callable(fields_arg) else (
         bound_arguments.get(fields_arg) if fields_arg else None
     )
@@ -177,7 +182,7 @@ def authorized_tool(
     resource: ResourceType,
     operation: Operation,
     *,
-    resource_id_arg: str | None = "resource_id",
+    resource_id_arg: str | None | Callable[[EmployeeIdentity, dict[str, Any]], str | None] = "resource_id",
     fields_arg: str | None | Callable[[EmployeeIdentity, dict[str, Any]], list[str]] = "fields",
 ) -> Callable[[F], F]:
     """Guard a future tool before execution.
