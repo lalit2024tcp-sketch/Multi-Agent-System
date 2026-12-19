@@ -154,3 +154,29 @@ def test_caller_cannot_supply_owner_or_relationship(records):
         })
     result = authorize(request(rid="EXP-2"))
     assert not result.allowed and result.reason_code is AuthorizationReason.OWNERSHIP_REQUIRED
+
+
+@pytest.mark.parametrize("resource, resource_id", [
+    (ResourceType.EXPENSE, "EXP-1"), (ResourceType.TICKET, "TKT-1"),
+])
+def test_expense_and_ticket_lookup_failures_fail_closed(records, monkeypatch, resource, resource_id):
+    from app.services import authorization as service
+
+    def fail_lookup(*_args, **_kwargs):
+        raise RuntimeError("sensitive database path and SQL")
+
+    monkeypatch.setattr(service, "get_trusted_resource", fail_lookup)
+    decision = authorize(request(ident("FINANCE_ADMIN") if resource is ResourceType.EXPENSE else ident(), resource, Operation.READ, resource_id))
+    assert not decision.allowed
+    assert decision.outcome.value == "DENY"
+    assert decision.reason_code is AuthorizationReason.LOOKUP_FAILURE
+    assert "sensitive" not in decision.explanation and "SQL" not in decision.explanation
+
+
+@pytest.mark.parametrize("resource, resource_id", [
+    (ResourceType.EXPENSE, "EXP-missing"), (ResourceType.TICKET, "TKT-missing"),
+])
+def test_missing_expense_and_ticket_behavior_unchanged(records, resource, resource_id):
+    decision = authorize(request(ident("FINANCE_ADMIN") if resource is ResourceType.EXPENSE else ident(), resource, Operation.READ, resource_id))
+    assert not decision.allowed
+    assert decision.reason_code is AuthorizationReason.RESOURCE_NOT_FOUND

@@ -70,3 +70,18 @@ def test_repository_lookup_failure_propagates_without_exposing_data(tmp_path, mo
     monkeypatch.setattr(connection, "get_settings", lambda: type("Settings", (), {"database_url": url})())
     with pytest.raises(sqlite3.OperationalError):
         get_trusted_resource(ResourceType.TICKET, "TKT-1")
+
+
+def test_repository_missing_required_column_fails_without_schema_changes(tmp_path, monkeypatch):
+    path = tmp_path / "incomplete.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE expenses (expense_id TEXT PRIMARY KEY, employee_id TEXT)")
+        db.execute("INSERT INTO expenses VALUES ('EXP-1', 'EMP-0001')")
+        db.commit()
+    url = "sqlite:///" + quote(path.as_posix(), safe="/:\\")
+    monkeypatch.setattr(connection, "get_settings", lambda: type("Settings", (), {"database_url": url})())
+    with pytest.raises(sqlite3.OperationalError, match="no such column"):
+        get_trusted_resource(ResourceType.EXPENSE, "EXP-1")
+    with closing(sqlite3.connect(path)) as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(expenses)")}
+    assert columns == {"expense_id", "employee_id"}
