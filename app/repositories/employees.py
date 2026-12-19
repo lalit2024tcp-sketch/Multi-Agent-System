@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from app.database.connection import database_connection
 from app.core.authorization_policy import ResourceType
-from app.repositories.authorization_resources import get_trusted_resource
+from app.repositories.authorization_resources import get_expense_record, get_trusted_resource
 
 
 @dataclass(frozen=True)

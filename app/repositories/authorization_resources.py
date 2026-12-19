@@ -31,3 +31,16 @@ def get_employee_manager_id(employee_id: str) -> str | None:
             "SELECT manager_id FROM employees WHERE employee_id = ?", (employee_id,)
         ).fetchone()
     return row["manager_id"] if row is not None else None
+
+
+def get_expense_record(expense_id: str) -> dict | None:
+    """Retrieve business expense fields after the authorization guard has allowed access."""
+    with database_connection() as connection:
+        row = connection.execute(
+            """SELECT expense_id, employee_id, employee_name, department, expense_date,
+                      submission_date, expense_category, description, amount, currency,
+                      receipt_submitted, approval_status, reimbursement_status, reimbursement_date
+               FROM expenses WHERE expense_id = ?""",
+            (expense_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
