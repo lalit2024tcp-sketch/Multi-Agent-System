@@ -5,6 +5,7 @@ from pathlib import Path
 
 from app.core.config import PROJECT_ROOT
 from app.schemas.knowledge_base import KnowledgeBaseExcerpt
+from app.core.text import search_tokens
 
 KNOWLEDGE_BASE_FILES = (
     "laptop_crash_guide.md", "mfa_setup_guide.md", "outlook_email_issues.md",
@@ -13,7 +14,6 @@ KNOWLEDGE_BASE_FILES = (
 )
 MAX_RESULTS = 5
 MAX_EXCERPT_LENGTH = 1200
-_WORD = re.compile(r"[\w'-]+", re.UNICODE)
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
@@ -54,7 +54,7 @@ def _load_chunks(path: Path) -> list[tuple[str, str]]:
 
 
 def search_knowledge_base(query: str) -> list[KnowledgeBaseExcerpt]:
-    terms = {term.casefold() for term in _WORD.findall(query)}
+    terms = search_tokens(query)
     if not terms:
         return []
     root = (PROJECT_ROOT / "data" / "knowledge_base").resolve()
@@ -65,7 +65,7 @@ def search_knowledge_base(query: str) -> list[KnowledgeBaseExcerpt]:
             if path.parent != root or not path.is_file():
                 raise KnowledgeBaseRetrievalFailure("Approved knowledge source is unavailable")
             for heading, text in _load_chunks(path):
-                matched = {term for term in terms if term in text.casefold() or term in heading.casefold()}
+                matched = terms & (search_tokens(text) | search_tokens(heading))
                 if not matched:
                     continue
                 score = len(matched) / len(terms)

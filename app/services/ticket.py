@@ -1,7 +1,8 @@
 """Ticket lookup and creation business services."""
 
-from app.repositories.authorization_resources import create_ticket_record, get_ticket_record
-from app.repositories.employees import get_employee_profile
+from app.repositories.authorization_resources import (
+    create_ticket_record, get_ticket_record, get_ticket_requester_fields,
+)
 from app.schemas.ticket import TicketCreateInput, TicketProfile
 from app.schemas.tool_response import ToolError, ToolErrorCode, ToolResponse, ToolResponseStatus
 from app.services.tool_authorization import ToolAuthorizationContext
@@ -20,7 +21,7 @@ def ticket_lookup_service(ticket_id: str) -> ToolResponse:
 def ticket_create_service(data: TicketCreateInput, context: ToolAuthorizationContext) -> ToolResponse:
     try:
         requester = context.identity
-        identity_record = get_employee_profile(requester.employee_id)
+        identity_record = get_ticket_requester_fields(requester.employee_id)
         if identity_record is None:
             return ToolResponse(status="error", error=ToolError(code="execution_error", message="Ticket request could not be completed"))
         record = create_ticket_record(

@@ -28,6 +28,8 @@ def test_input_contract():
             KnowledgeBaseSearchInput(query=query)
     with pytest.raises(ValueError):
         KnowledgeBaseSearchInput(query="vpn", role="IT_ADMIN")
+    with pytest.raises(ValueError):
+        KnowledgeBaseSearchInput(query="!!!")
 
 
 def test_search_returns_grounded_heading_and_source_with_bounded_score():
@@ -51,6 +53,16 @@ def test_deterministic_order_and_score(tmp_path, monkeypatch):
     results = kb_service.search_knowledge_base("wifi setup")
     assert [item.source for item in results] == ["a.md", "b.md"]
     assert [item.score for item in results] == [1.0, 1.0]
+
+
+@pytest.mark.parametrize("query,should_match", [("net", False), ("internet", True), ("it", False), ("WiFi", True), ("wifi", True)])
+def test_knowledge_base_uses_exact_casefolded_tokens(tmp_path, monkeypatch, query, should_match):
+    monkeypatch.setattr(kb_service, "KNOWLEDGE_BASE_FILES", ("guide.md",))
+    monkeypatch.setattr(kb_service, "PROJECT_ROOT", tmp_path)
+    root = tmp_path / "data" / "knowledge_base"
+    root.mkdir(parents=True)
+    (root / "guide.md").write_text("# Internet WiFi Guide\n\nThe internet is useful.", encoding="utf-8")
+    assert bool(kb_service.search_knowledge_base(query)) is should_match
 
 
 @pytest.mark.parametrize("role", ["EMPLOYEE", "MANAGER", "HR_ADMIN", "FINANCE_ADMIN", "IT_ADMIN"])

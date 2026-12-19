@@ -34,6 +34,16 @@ def get_employee_manager_id(employee_id: str) -> str | None:
     return row["manager_id"] if row is not None else None
 
 
+def get_ticket_requester_fields(employee_id: str) -> dict | None:
+    """Return only trusted requester fields needed for ticket creation."""
+    with database_connection() as connection:
+        row = connection.execute(
+            "SELECT employee_id, full_name, department FROM employees WHERE employee_id = ?",
+            (employee_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
 def get_expense_record(expense_id: str) -> dict | None:
     """Retrieve business expense fields after the authorization guard has allowed access."""
     with database_connection() as connection:

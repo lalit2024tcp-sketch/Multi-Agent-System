@@ -1,5 +1,7 @@
 from contextlib import contextmanager
+import sqlite3
 from unittest.mock import patch
+from urllib.parse import quote
 
 import pytest
 from pydantic import ValidationError
@@ -7,6 +9,8 @@ from pydantic import ValidationError
 from app.schemas.identity import EmployeeIdentity
 from app.schemas.tool_response import ToolResponseStatus
 from app.services import authorization, ticket as ticket_service, tool_authorization as guard
+from app.database import connection as db_connection
+from app.repositories.authorization_resources import create_ticket_record, get_ticket_requester_fields
 from app.services.tool_authorization import ToolAuthorizationDenied, trusted_identity_scope
 from app.tools.ticket import ticket_create, ticket_lookup
 
@@ -58,7 +62,7 @@ def test_manager_direct_report_lookup_and_invalid_id(auth_records, monkeypatch):
 
 def test_creation_uses_trusted_identity_and_returns_ticket(auth_records, monkeypatch):
     inserted = []
-    monkeypatch.setattr(ticket_service, "get_employee_profile", lambda _eid: {"full_name":"Trusted Name","department":"IT"})
+    monkeypatch.setattr(ticket_service, "get_ticket_requester_fields", lambda _eid: {"employee_id":"EMP-1001","full_name":"Trusted Name","department":"IT"})
     monkeypatch.setattr(ticket_service, "create_ticket_record", lambda **values: (inserted.append(values), {**TICKET,"employee_id":values["employee_id"],"employee_name":values["employee_name"],"department":values["department"], **{k:values[k] for k in INPUT}})[1])
     with scope():
         result = ticket_create(INPUT)
@@ -80,8 +84,54 @@ def test_invalid_or_spoofed_creation_input_rejected(auth_records):
 
 
 def test_creation_repository_failure_is_safe(auth_records, monkeypatch):
-    monkeypatch.setattr(ticket_service, "get_employee_profile", lambda _eid: {"full_name":"Trusted","department":"IT"})
+    monkeypatch.setattr(ticket_service, "get_ticket_requester_fields", lambda _eid: {"employee_id":"EMP-1001","full_name":"Trusted","department":"IT"})
     monkeypatch.setattr(ticket_service, "create_ticket_record", lambda **_kw: (_ for _ in ()).throw(RuntimeError("SQL secret")))
     with scope():
         result = ticket_create(INPUT)
     assert result.status is ToolResponseStatus.ERROR and "secret" not in result.model_dump_json()
+
+
+@pytest.fixture
+def ticket_repository_db(tmp_path, monkeypatch):
+    path = tmp_path / "ticket-repo.db"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE employees (employee_id TEXT PRIMARY KEY, full_name TEXT, department TEXT, email TEXT, role TEXT);
+        INSERT INTO employees VALUES ('EMP-1001','Trusted Name','IT','secret@example.test','EMPLOYEE');
+        CREATE TABLE tickets (
+            ticket_id TEXT PRIMARY KEY, employee_id TEXT NOT NULL, employee_name TEXT NOT NULL,
+            department TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            category TEXT NOT NULL, subcategory TEXT NOT NULL, priority TEXT NOT NULL,
+            subject TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL,
+            assigned_to TEXT, resolution_summary TEXT, resolved_at TEXT, employee_satisfaction INTEGER
+        );
+        CREATE TABLE audit_logs (
+            log_id INTEGER PRIMARY KEY, actor_id TEXT, action TEXT NOT NULL,
+            entity_type TEXT, entity_id TEXT, details TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+    """)
+    db.commit()
+    db.close()
+    url = "sqlite:///" + quote(path.as_posix(), safe="/:\\")
+    monkeypatch.setattr(db_connection, "get_settings", lambda: type("Settings", (), {"database_url": url})())
+    return path
+
+
+def test_requester_repository_returns_only_required_fields(ticket_repository_db):
+    fields = get_ticket_requester_fields("EMP-1001")
+    assert fields == {"employee_id": "EMP-1001", "full_name": "Trusted Name", "department": "IT"}
+
+
+def test_real_sqlite_rolls_back_ticket_when_audit_insert_fails(ticket_repository_db):
+    with sqlite3.connect(ticket_repository_db) as db:
+        db.execute("""CREATE TRIGGER reject_ticket_audit BEFORE INSERT ON audit_logs
+                     BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="audit unavailable"):
+        create_ticket_record(
+            employee_id="EMP-1001", employee_name="Trusted Name", department="IT",
+            category="Hardware", subcategory="Laptop", priority="Low",
+            subject="Help", description="Laptop issue",
+        )
+    with sqlite3.connect(ticket_repository_db) as db:
+        assert db.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0] == 0

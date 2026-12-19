@@ -7,6 +7,7 @@ from pypdf import PdfReader
 
 from app.core.config import PROJECT_ROOT
 from app.schemas.policy import PolicyExcerpt
+from app.core.text import search_tokens
 
 POLICY_FILES = (
     "Employee_Handbook.pdf",
@@ -17,7 +18,6 @@ POLICY_FILES = (
 )
 MAX_RESULTS = 5
 MAX_EXCERPT_LENGTH = 1200
-_WORD = re.compile(r"[\w'-]+", re.UNICODE)
 _PARAGRAPHS = re.compile(r"\n\s*\n")
 
 
@@ -35,7 +35,7 @@ def _extract_pages(path: Path) -> list[str]:
 
 def search_policy_documents(query: str) -> list[PolicyExcerpt]:
     """Rank actual page excerpts by query-term coverage, with deterministic bounds."""
-    terms = {term.casefold() for term in _WORD.findall(query)}
+    terms = search_tokens(query)
     if not terms:
         return []
     root = (PROJECT_ROOT / "data" / "policies").resolve()
@@ -50,7 +50,7 @@ def search_policy_documents(query: str) -> list[PolicyExcerpt]:
                     excerpt = " ".join(paragraph.split())
                     if not excerpt:
                         continue
-                    found = {term for term in terms if term in excerpt.casefold()}
+                    found = terms & search_tokens(excerpt)
                     if not found:
                         continue
                     score = len(found) / len(terms)

@@ -28,6 +28,8 @@ def test_input_contract_rejects_empty_long_and_extra():
             PolicySearchInput(query=value)
     with pytest.raises(ValueError):
         PolicySearchInput(query="policy", role="HR_ADMIN")
+    with pytest.raises(ValueError):
+        PolicySearchInput(query="!!!")
 
 
 def test_retrieves_grounded_policy_excerpts_with_source_and_page():
@@ -89,6 +91,18 @@ def test_extraction_failure_bubbles_as_controlled_failure(monkeypatch):
     monkeypatch.setattr(policy_service, "PdfReader", lambda _path: (_ for _ in ()).throw(OSError("unreadable")))
     with pytest.raises(policy_service.PolicyRetrievalFailure):
         policy_service.search_policy_documents("leave")
+
+
+@pytest.mark.parametrize("query,should_match", [("net", False), ("internet", True), ("IT", True), ("it", True)])
+def test_policy_uses_exact_casefolded_tokens(monkeypatch, tmp_path, query, should_match):
+    root = tmp_path / "data" / "policies"
+    root.mkdir(parents=True)
+    (root / "only.pdf").write_bytes(b"fixture")
+    monkeypatch.setattr(policy_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(policy_service, "POLICY_FILES", ("only.pdf",))
+    monkeypatch.setattr(policy_service, "_extract_pages", lambda _path: ["The internet and IT policy."])
+    results = policy_service.search_policy_documents(query)
+    assert bool(results) is should_match
 
 
 def test_tool_does_not_accept_caller_fields_or_identity_kwargs():
