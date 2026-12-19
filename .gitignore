@@ -151,6 +151,7 @@ activemq-data/
 
 # Environments
 .env
+.env.*
 .envrc
 .venv
 env/
@@ -221,3 +222,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local project documentation
+/project_plan.docx
+/reports/
+/data/
+/database/
+/scripts/
+/AGENTS.md
+/.env.example
