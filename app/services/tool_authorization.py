@@ -82,7 +82,15 @@ def trusted_identity_scope(simulated_employee_id: str) -> Iterator[None]:
 def _reject_identity_arguments(values: dict[str, Any]) -> None:
     def walk(value: Any) -> bool:
         if isinstance(value, BaseModel):
-            return walk(value.model_dump(mode="python"))
+            # Bypass model_dump/model serializers and model-defined attribute access.
+            try:
+                stored_fields = object.__getattribute__(value, "__dict__")
+                stored_extras = object.__getattribute__(value, "__pydantic_extra__")
+            except (AttributeError, TypeError) as exc:
+                raise UntrustedIdentityArgument("Pydantic argument cannot be inspected safely") from exc
+            if not isinstance(stored_fields, dict) or (stored_extras is not None and not isinstance(stored_extras, dict)):
+                raise UntrustedIdentityArgument("Pydantic argument cannot be inspected safely")
+            return walk(stored_fields) or (stored_extras is not None and walk(stored_extras))
         if isinstance(value, dict):
             return any(
                 isinstance(key, str) and key.casefold() in _IDENTITY_ARGUMENTS or walk(item)
@@ -146,8 +154,9 @@ def authorized_tool(
     """Guard a future tool before execution.
 
     Supported arguments are scalar values, dictionaries, lists, tuples, and Pydantic
-    models (inspected through ``model_dump``). Other structured Python objects are
-    rejected. Dict/list/tuple/model contents are recursively checked for identity data.
+    models (inspected through their stored Pydantic field and extra data, without
+    invoking custom serializers). Other structured Python objects are rejected.
+    Dict/list/tuple/model contents are recursively checked for identity data.
     """
     def decorate(function: F) -> F:
         function_signature = signature(function)

@@ -4,7 +4,7 @@ from inspect import Parameter, Signature
 from unittest.mock import patch
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, model_serializer
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.core.roles import ApplicationRole
@@ -290,10 +290,45 @@ class StatusModel(BaseModel):
     employment_status: str
 
 
+class HidesRoleModel(BaseModel):
+    role: str
+
+    @model_serializer
+    def hide_role(self):
+        return {"safe": True}
+
+
+class HidesEmployeeIdModel(BaseModel):
+    employee_id: str
+
+    @model_serializer
+    def hide_employee_id(self):
+        return {"safe": True}
+
+
+class ExtraIdentityModel(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    label: str
+
+
+class NestedIdentityModel(BaseModel):
+    metadata: RoleModel
+
+
+class SafeToolModel(BaseModel):
+    category: str
+    priority: int
+
+
 @pytest.mark.parametrize("payload", [
     EmployeeIdModel(employee_id="EMP-9999"), RoleModel(role="SYSTEM_ADMIN"),
     ManagerModel(manager_id="EMP-9999"), StatusModel(employment_status="Active"),
     {"items": [{"identity": {"role": "SYSTEM_ADMIN"}}]},
+    ({"safe": True}, [({"employment_status": "Active"},)]),
+    HidesRoleModel(role="SYSTEM_ADMIN"),
+    HidesEmployeeIdModel(employee_id="EMP-9999"),
+    NestedIdentityModel(metadata=RoleModel(role="SYSTEM_ADMIN")),
+    ExtraIdentityModel(label="safe", role="SYSTEM_ADMIN"),
 ])
 def test_pydantic_and_nested_identity_payloads_are_rejected(trusted_records, payload):
     calls = []
@@ -306,6 +341,19 @@ def test_pydantic_and_nested_identity_payloads_are_rejected(trusted_records, pay
         with pytest.raises(UntrustedIdentityArgument):
             create_ticket("Support", payload)
     assert not calls
+
+
+def test_normal_pydantic_model_arguments_remain_supported(trusted_records):
+    calls = []
+
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    def create_ticket(payload):
+        calls.append(payload.category)
+        return payload.priority
+
+    with resolved_scope(identity()):
+        assert create_ticket(SafeToolModel(category="support", priority=2)) == 2
+    assert calls == ["support"]
 
 
 def test_unsupported_structured_objects_are_rejected(trusted_records):
