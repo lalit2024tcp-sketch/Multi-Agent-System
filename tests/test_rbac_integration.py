@@ -5,7 +5,7 @@ from contextlib import closing
 from urllib.parse import quote
 
 import pytest
-from fastapi import Depends, FastAPI, Header
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_current_identity, require_authorization
@@ -83,29 +83,46 @@ def test_database_resolution_preserves_roles_and_each_status(rbac_database, empl
 
 def build_integrated_expense_app(executions):
     app = FastAPI()
+    endpoint_executions = []
 
     @authorized_tool(ResourceType.EXPENSE, Operation.READ)
     def expense_tool(resource_id):
         executions.append(resource_id)
         return {"expense_id": resource_id}
 
+    @authorized_tool(ResourceType.EXPENSE, Operation.APPROVE)
+    def approve_expense_tool(resource_id):
+        executions.append(f"approved:{resource_id}")
+        return {"expense_id": resource_id, "decision": "approved"}
+
     @app.get("/protected/expenses/{resource_id}")
     def protected_expense(
         resource_id: str,
-        employee_id: str = Header(alias="X-Simulated-Employee-ID"),
         identity: EmployeeIdentity = Depends(get_current_identity),
         decision=Depends(require_authorization(ResourceType.EXPENSE, Operation.READ)),
     ):
-        # Backend orchestration binds only the selector; scope resolves authoritative identity again.
-        with trusted_identity_scope(employee_id):
+        with trusted_identity_scope(identity.employee_id):
+            endpoint_executions.append(resource_id)
             return {"decision": decision.outcome.value, "result": expense_tool(resource_id)}
 
+    @app.post("/protected/expenses/{resource_id}/approval")
+    def protected_expense_approval(
+        resource_id: str,
+        identity: EmployeeIdentity = Depends(get_current_identity),
+        decision=Depends(require_authorization(ResourceType.EXPENSE, Operation.APPROVE)),
+    ):
+        with trusted_identity_scope(identity.employee_id):
+            endpoint_executions.append(f"approve:{resource_id}")
+            return {"decision": decision.outcome.value, "result": approve_expense_tool(resource_id)}
+
+    app.state.endpoint_executions = endpoint_executions
     return app
 
 
 def test_end_to_end_api_tool_resource_authorization(rbac_database):
     executions = []
-    with TestClient(build_integrated_expense_app(executions)) as client:
+    app = build_integrated_expense_app(executions)
+    with TestClient(app) as client:
         own = client.get("/protected/expenses/EXP-OWN", headers={"X-Simulated-Employee-ID": "EMP-0001", "X-Role": "FINANCE_ADMIN"})
         assert own.status_code == 200 and own.json()["decision"] == "ALLOW"
         assert own.json()["result"]["expense_id"] == "EXP-OWN"
@@ -114,9 +131,16 @@ def test_end_to_end_api_tool_resource_authorization(rbac_database):
         assert other.status_code == 403
         inactive = client.get("/protected/expenses/EXP-OWN", headers={"X-Simulated-Employee-ID": "EMP-0006"})
         assert inactive.status_code == 403
-        on_leave_write = client.post("/protected/expenses/EXP-OWN", headers={"X-Simulated-Employee-ID": "EMP-0005"})
-        assert on_leave_write.status_code == 405
-    assert executions == ["EXP-OWN"]
+        active_manager = client.post("/protected/expenses/EXP-DIRECT/approval", headers={"X-Simulated-Employee-ID": "EMP-0003", "X-Role": "EMPLOYEE"})
+        assert active_manager.status_code == 200
+        assert active_manager.json()["result"]["decision"] == "approved"
+        on_leave_write = client.post("/protected/expenses/EXP-OWN/approval", headers={"X-Simulated-Employee-ID": "EMP-0005", "X-Role": "FINANCE_ADMIN"})
+        assert on_leave_write.status_code == 403
+        assert "On Leave" in on_leave_write.json()["detail"]
+        spoofed_role = client.post("/protected/expenses/EXP-DIRECT/approval", headers={"X-Simulated-Employee-ID": "EMP-0001", "X-Role": "FINANCE_ADMIN"})
+        assert spoofed_role.status_code == 403
+    assert executions == ["EXP-OWN", "approved:EXP-DIRECT"]
+    assert app.state.endpoint_executions == ["EXP-OWN", "approve:EXP-DIRECT"]
 
 
 def test_manager_direct_indirect_and_expense_approval_policy(rbac_database):
