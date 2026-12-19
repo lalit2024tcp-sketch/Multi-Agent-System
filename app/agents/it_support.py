@@ -30,7 +30,7 @@ def create_it_support_agent() -> Agent:
     """Construct the IT Support agent with only its approved tools."""
     return Agent(
         name="it_support_agent",
-        model="gemini-2.0-flash",
+        model=get_settings().intent_model,
         description=f"IT support for {get_settings().app_name}",
         instruction=agent_instruction("it_support"),
         tools=[knowledge_base_search, ticket_lookup, ticket_create],

@@ -14,12 +14,12 @@ class IntentAnalyzer:
         self._client = genai.Client()
         self._model = get_settings().intent_model
 
-    def analyze(self, request: str) -> StructuredIntent:
+    async def analyze(self, request: str) -> StructuredIntent:
         """Return intent fields for a natural-language request."""
         if not request.strip():
             raise ValueError("request must not be empty")
 
-        response = self._client.models.generate_content(
+        response = await self._client.aio.models.generate_content(
             model=self._model,
             contents=(
                 "Classify this request for an enterprise assistant. Return all fields "

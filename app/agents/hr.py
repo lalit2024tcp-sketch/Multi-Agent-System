@@ -23,7 +23,7 @@ def create_hr_agent() -> Agent:
     """Construct the HR agent with only its approved tools."""
     return Agent(
         name="hr_agent",
-        model="gemini-2.0-flash",
+        model=get_settings().intent_model,
         description=f"HR assistance for {get_settings().app_name}",
         instruction=agent_instruction("hr"),
         tools=[employee_lookup, policy_search],

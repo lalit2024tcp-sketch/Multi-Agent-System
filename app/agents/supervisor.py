@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-from google.adk.agents import Agent
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google import genai
@@ -11,7 +10,9 @@ from google.genai import types
 from app.agents.registry import create_specialist_agents
 from app.core.config import get_settings
 from app.schemas.intent import IntentDomain, StructuredIntent
+from app.schemas.identity import EmployeeIdentity
 from app.services.intent_analyzer import IntentAnalyzer
+from app.services.tool_authorization import trusted_identity_scope
 
 
 SPECIALIST_BY_DOMAIN = {
@@ -35,7 +36,7 @@ SPECIALIST_BY_INTENT = {
 class RoutingOutcome:
     """Supervisor routing result without specialist execution."""
 
-    def __init__(self, agents: list[Agent] | None = None, clarification_required: bool = False, message: str | None = None):
+    def __init__(self, agents: list | None = None, clarification_required: bool = False, message: str | None = None):
         self.agents = agents or []
         self.clarification_required = clarification_required
         self.message = message
@@ -59,7 +60,7 @@ class OrchestrationResult:
     agent_results: list[SpecialistResult] | None = None
 
 
-def route_intent(intent: StructuredIntent, specialists: dict[str, Agent]) -> RoutingOutcome:
+def route_intent(intent: StructuredIntent, specialists: dict[str, object]) -> RoutingOutcome:
     """Select registered specialists from classified domains and known intents."""
     if intent.requires_clarification:
         return RoutingOutcome(clarification_required=True, message="Clarification is required before routing.")
@@ -82,61 +83,69 @@ def route_intent(intent: StructuredIntent, specialists: dict[str, Agent]) -> Rou
     return RoutingOutcome(agents=[specialists[key] for key in selected])
 
 
-def create_supervisor_agent() -> Agent:
-    """Construct the Supervisor as the owner of routing decisions."""
-    settings = get_settings()
-    return Agent(
-        name="supervisor_agent",
-        model=settings.intent_model,
-        description=f"Request coordination for {settings.app_name}",
-        instruction=(
-            "You are the Supervisor Agent. Receive employee requests and any provided "
-            "structured intent analysis, and take responsibility for coordinating the "
-            "overall request. Routing decisions are made by the application Supervisor "
-            "using structured intent and registered specialists. Do not execute tools, "
-            "create task plans, authorize actions, or claim work has been completed. "
-            "Keep responses concise and never reveal chain-of-thought."
-        ),
-    )
-
-
 def route_request(intent: StructuredIntent) -> RoutingOutcome:
     """Resolve a structured intent to currently registered specialist agents."""
     return route_intent(intent, create_specialist_agents())
 
 
-async def _invoke_specialist(agent: Agent, request: str, app_name: str) -> str:
+async def _invoke_specialist(agent, task: str, app_name: str, identity: EmployeeIdentity) -> str:
     sessions = InMemorySessionService()
     session = await sessions.create_session(app_name=app_name, user_id="requester")
     runner = Runner(agent=agent, app_name=app_name, session_service=sessions)
     response_text = None
-    async for event in runner.run_async(
-        user_id=session.user_id,
-        session_id=session.id,
-        new_message=types.Content(role="user", parts=[types.Part(text=request)]),
-    ):
-        if event.is_final_response() and event.content:
-            response_text = "".join(part.text for part in event.content.parts or [] if part.text)
+    with trusted_identity_scope(identity.employee_id):
+        async for event in runner.run_async(
+            user_id=session.user_id,
+            session_id=session.id,
+            new_message=types.Content(role="user", parts=[types.Part(text=task)]),
+        ):
+            if event.is_final_response() and event.content:
+                response_text = "".join(part.text for part in event.content.parts or [] if part.text)
     if not response_text:
         raise ValueError("Specialist returned no response")
     return response_text
 
 
-async def handle_request(request: str) -> OrchestrationResult:
+async def handle_request(request: str, identity: EmployeeIdentity) -> OrchestrationResult:
     """Analyze, route, run selected specialists, and synthesize their results."""
     settings = get_settings()
     try:
-        intent = IntentAnalyzer().analyze(request)
+        intent = await IntentAnalyzer().analyze(request)
         routing = route_request(intent)
     except Exception:
         return OrchestrationResult(False, message="Intent analysis or routing failed.")
 
-    if routing.clarification_required or routing.message:
+    if routing.clarification_required:
+        try:
+            response = await genai.Client().aio.models.generate_content(
+                model=settings.intent_model,
+                contents=("Ask one concise, specific clarification question needed to classify this request. "
+                          "Do not answer or execute it. Request: " + request),
+            )
+            question = response.text
+        except Exception:
+            question = None
+        return OrchestrationResult(False, message=question or "Could you clarify what you would like help with?")
+    if routing.message:
         return OrchestrationResult(False, message=routing.message)
+    if len(routing.agents) == 1:
+        agent = routing.agents[0]
+        try:
+            response = await _invoke_specialist(agent, request, settings.app_name, identity)
+            result = SpecialistResult(agent.name, True, response=response)
+            return OrchestrationResult(True, response=response, agent_results=[result])
+        except Exception:
+            result = SpecialistResult(agent.name, False, message="Specialist execution failed.")
+            return OrchestrationResult(False, message="Specialist execution failed.", agent_results=[result])
     results = []
     for agent in routing.agents:
         try:
-            text = await _invoke_specialist(agent, request, settings.app_name)
+            task = (f"Handle only the {agent.name.removesuffix('_agent').replace('_', ' ')} portion "
+                    f"of this request: {request}\nRelevant classification: {intent.classification_summary}\n"
+                    f"Primary intent: {intent.primary_intent}; related intents: "
+                    f"{', '.join(intent.secondary_intents) or 'none'}. "
+                    "Ignore portions outside your assigned domain and report only your findings or actions.")
+            text = await _invoke_specialist(agent, task, settings.app_name, identity)
             results.append(SpecialistResult(agent.name, True, response=text))
         except Exception:
             results.append(SpecialistResult(agent.name, False, message="Specialist execution failed."))
@@ -157,7 +166,7 @@ async def handle_request(request: str) -> OrchestrationResult:
             f"{result.agent}: {result.response}" for result in successful
         )
     try:
-        response = genai.Client().models.generate_content(
+        response = await genai.Client().aio.models.generate_content(
             model=settings.intent_model,
             contents=prompt,
             config=types.GenerateContentConfig(
@@ -171,9 +180,9 @@ async def handle_request(request: str) -> OrchestrationResult:
         return OrchestrationResult(False, message="Response synthesis failed.", agent_results=results)
 
 
-async def handle_single_agent_request(request: str) -> OrchestrationResult:
+async def handle_single_agent_request(request: str, identity: EmployeeIdentity) -> OrchestrationResult:
     """Backward-compatible entry point for single-specialist requests."""
-    result = await handle_request(request)
+    result = await handle_request(request, identity)
     if result.agent_results is not None and len(result.agent_results) != 1:
         return OrchestrationResult(False, message="Request does not route to exactly one specialist.", agent_results=result.agent_results)
     return result

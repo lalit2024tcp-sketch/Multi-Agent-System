@@ -35,7 +35,7 @@ def create_finance_agent() -> Agent:
     """Construct the Finance agent with only its approved tools."""
     return Agent(
         name="finance_agent",
-        model="gemini-2.0-flash",
+        model=get_settings().intent_model,
         description=f"Finance assistance for {get_settings().app_name}",
         instruction=agent_instruction("finance"),
         tools=[expense_lookup, policy_search, calculator, approval_request],

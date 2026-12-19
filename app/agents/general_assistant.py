@@ -17,7 +17,7 @@ def create_general_assistant_agent() -> Agent:
     """Construct the General Assistant with only its approved tool."""
     return Agent(
         name="general_assistant_agent",
-        model="gemini-2.0-flash",
+        model=get_settings().intent_model,
         description=f"General assistance for {get_settings().app_name}",
         instruction=agent_instruction("general_assistant"),
         tools=[calculator],

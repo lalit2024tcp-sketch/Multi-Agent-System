@@ -15,7 +15,7 @@ def create_foundation_agent() -> Agent:
     settings = get_settings()
     return Agent(
         name="foundation_agent",
-        model="gemini-2.0-flash",
+        model=get_settings().intent_model,
         description=f"ADK foundation for {settings.app_name}",
         instruction="Use the greeting tool when asked to greet someone.",
         tools=[greet],
