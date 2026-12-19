@@ -39,6 +39,8 @@ def authorize(request: AuthorizationRequest) -> AuthorizationDecision:
     role = identity.role
     if role not in ROLE_GRANTS:
         return _decision(False, AuthorizationReason.UNKNOWN_ROLE, "Role has no authorization policy")
+    if request.resource is ResourceType.APPROVAL:
+        return _decision(False, AuthorizationReason.PENDING_POLICY_DECISION, "Approval history visibility and decision context are unresolved")
     if identity.employment_status == "On Leave":
         if request.resource not in {ResourceType.POLICY, ResourceType.KNOWLEDGE_BASE} or request.operation not in {Operation.READ, Operation.SEARCH}:
             # Continue only for a potentially own-record read below.
@@ -49,14 +51,17 @@ def authorize(request: AuthorizationRequest) -> AuthorizationDecision:
     if request.operation not in grants.get(request.resource, set()):
         return _decision(False, AuthorizationReason.POLICY_NOT_GRANTED, "Role is not granted this resource operation")
 
+    # Creation authorizes the future operation; no resource exists to look up yet.
+    if request.resource is ResourceType.TICKET and request.operation is Operation.CREATE:
+        if request.resource_id is not None:
+            return _decision(False, AuthorizationReason.RESOURCE_CONTEXT_UNAVAILABLE, "A new ticket must not include an existing ticket identifier")
+        return _decision(True, AuthorizationReason.ALLOWED, "Role may create a ticket for the active requester")
+
     # General policy and knowledge resources have no per-record ownership dimension.
     if request.resource in {ResourceType.POLICY, ResourceType.KNOWLEDGE_BASE}:
         if identity.employment_status == "On Leave":
             return _decision(True, AuthorizationReason.ALLOWED, "Permitted general read-only resource")
         return _decision(True, AuthorizationReason.ALLOWED, "Role is permitted to access this general resource")
-
-    if request.resource is ResourceType.APPROVAL:
-        return _decision(False, AuthorizationReason.PENDING_POLICY_DECISION, "Approval history visibility and decision context are unresolved")
 
     # Profile field-level policy is decided from requested field names, never caller data.
     if request.resource is ResourceType.EMPLOYEE_PROFILE:

@@ -37,15 +37,13 @@ ROLE_GRANTS = {
         ResourceType.TICKET: {Operation.READ, Operation.CREATE},
         ResourceType.POLICY: {Operation.SEARCH, Operation.READ},
         ResourceType.KNOWLEDGE_BASE: {Operation.SEARCH, Operation.READ},
-        ResourceType.APPROVAL: {Operation.READ},
     },
     ApplicationRole.MANAGER: {
         ResourceType.EMPLOYEE_PROFILE: {Operation.READ},
-        ResourceType.EXPENSE: {Operation.READ, Operation.REVIEW, Operation.VERIFY, Operation.APPROVE, Operation.REJECT},
+        ResourceType.EXPENSE: {Operation.READ, Operation.APPROVE, Operation.REJECT},
         ResourceType.TICKET: {Operation.READ, Operation.CREATE},
         ResourceType.POLICY: {Operation.SEARCH, Operation.READ},
         ResourceType.KNOWLEDGE_BASE: {Operation.SEARCH, Operation.READ},
-        ResourceType.APPROVAL: {Operation.READ, Operation.APPROVE, Operation.REJECT},
     },
     ApplicationRole.HR_ADMIN: {
         ResourceType.EMPLOYEE_PROFILE: {Operation.READ},
@@ -54,7 +52,6 @@ ROLE_GRANTS = {
     },
     ApplicationRole.FINANCE_ADMIN: {
         ResourceType.EXPENSE: {Operation.READ, Operation.REVIEW, Operation.VERIFY, Operation.APPROVE, Operation.REJECT},
-        ResourceType.APPROVAL: {Operation.READ, Operation.APPROVE, Operation.REJECT},
         ResourceType.POLICY: {Operation.SEARCH, Operation.READ},
         ResourceType.KNOWLEDGE_BASE: {Operation.SEARCH, Operation.READ},
     },

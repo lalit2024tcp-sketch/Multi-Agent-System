@@ -70,6 +70,37 @@ def test_expense_approval_scope_state_and_self_approval(records):
     assert not outside.allowed and outside.reason_code is AuthorizationReason.OUTSIDE_MANAGER_SCOPE
 
 
+@pytest.mark.parametrize("operation", [Operation.REVIEW, Operation.VERIFY])
+def test_manager_cannot_review_or_verify_expenses(records, operation):
+    decision = authorize(request(ident("MANAGER"), operation=operation, rid="EXP-2"))
+    assert not decision.allowed and decision.reason_code is AuthorizationReason.POLICY_NOT_GRANTED
+
+
+@pytest.mark.parametrize("role", list(ApplicationRole))
+def test_approval_resource_is_pending_policy_for_every_role(records, role):
+    decision = authorize(request(ident(role), ResourceType.APPROVAL, Operation.READ, "1"))
+    assert not decision.allowed and decision.reason_code is AuthorizationReason.PENDING_POLICY_DECISION
+
+
+@pytest.mark.parametrize("role", ["EMPLOYEE", "MANAGER"])
+def test_active_employee_and_manager_can_authorize_ticket_creation(records, role):
+    decision = authorize(request(ident(role), ResourceType.TICKET, Operation.CREATE, None))
+    assert decision.allowed and decision.reason_code is AuthorizationReason.ALLOWED
+
+
+@pytest.mark.parametrize("status", ["On Leave", "Inactive"])
+def test_non_active_employee_cannot_authorize_ticket_creation(records, status):
+    decision = authorize(request(ident("EMPLOYEE", status), ResourceType.TICKET, Operation.CREATE, None))
+    assert not decision.allowed
+
+
+def test_ticket_creation_does_not_allow_existing_id_or_management_grants(records):
+    existing = authorize(request(ident(), ResourceType.TICKET, Operation.CREATE, "TKT-1"))
+    assert not existing.allowed and existing.reason_code is AuthorizationReason.RESOURCE_CONTEXT_UNAVAILABLE
+    update = authorize(request(ident("IT_ADMIN"), ResourceType.TICKET, Operation.CREATE, None))
+    assert not update.allowed
+
+
 def test_finance_hr_it_and_system_admin_boundaries(records):
     assert authorize(request(ident("FINANCE_ADMIN"))).allowed
     d = authorize(request(ident("FINANCE_ADMIN"), ResourceType.EMPLOYEE_PROFILE, Operation.READ, "EMP-0002", ["email"]))
