@@ -17,7 +17,7 @@ def resource_database(tmp_path, monkeypatch):
     with closing(sqlite3.connect(path)) as db:
         db.executescript("""
             CREATE TABLE employees (
-                employee_id TEXT PRIMARY KEY, full_name TEXT, department TEXT,
+                employee_id TEXT PRIMARY KEY, first_name TEXT, last_name TEXT, full_name TEXT, department TEXT,
                 job_title TEXT, manager_id TEXT, employment_status TEXT,
                 email TEXT, location TEXT, joining_date TEXT, role TEXT
             );
@@ -30,8 +30,8 @@ def resource_database(tmp_path, monkeypatch):
                 approver_id TEXT, approval_status TEXT
             );
             INSERT INTO employees VALUES
-                ('EMP-0001','Manager Person','IT','Lead',NULL,'Active','m@x','Pune','2020-01-01','MANAGER'),
-                ('EMP-0002','Report Person','IT','Engineer','EMP-0001','On Leave','r@x','Pune','2021-01-01','Employee');
+                ('EMP-0001','Manager','Person','Manager Person','IT','Lead',NULL,'Active','m@x','Pune','2020-01-01','MANAGER'),
+                ('EMP-0002','Report','Person','Report Person','IT','Engineer','EMP-0001','On Leave','r@x','Pune','2021-01-01','Employee');
             INSERT INTO expenses VALUES ('EXP-1','EMP-0002','Pending','EMP-0001');
             INSERT INTO tickets VALUES ('TKT-1','EMP-0002');
             INSERT INTO approval_records VALUES (1,'expense','EXP-1','EMP-0001','Pending');
@@ -47,6 +47,7 @@ def test_actual_repository_reads_required_resource_columns(resource_database):
     assert profile["employee_id"] == "EMP-0002"
     assert profile["manager_id"] == "EMP-0001" and profile["employment_status"] == "On Leave"
     assert {"full_name", "department", "job_title", "email", "location", "joining_date", "role"} <= profile.keys()
+    assert profile["first_name"] == "Report" and profile["last_name"] == "Person"
 
     expense = get_trusted_resource(ResourceType.EXPENSE, "EXP-1")
     assert expense == {"expense_id": "EXP-1", "employee_id": "EMP-0002", "approval_status": "Pending", "approver_id": "EMP-0001"}

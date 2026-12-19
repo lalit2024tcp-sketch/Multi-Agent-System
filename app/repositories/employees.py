@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 
 from app.database.connection import database_connection
+from app.core.authorization_policy import ResourceType
+from app.repositories.authorization_resources import get_trusted_resource
 
 
 @dataclass(frozen=True)
@@ -25,3 +27,8 @@ def get_employee_identity_record(employee_id: str) -> EmployeeIdentityRecord | N
     if row is None:
         return None
     return EmployeeIdentityRecord(**dict(row))
+
+
+def get_employee_profile(employee_id: str) -> dict | None:
+    """Return the allowlisted trusted profile columns used by authorization."""
+    return get_trusted_resource(ResourceType.EMPLOYEE_PROFILE, employee_id)

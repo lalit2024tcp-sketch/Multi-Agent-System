@@ -4,7 +4,7 @@ from app.core.authorization_policy import ResourceType
 from app.database.connection import database_connection
 
 _LOOKUPS = {
-    ResourceType.EMPLOYEE_PROFILE: ("employees", "employee_id", "employee_id, full_name, department, job_title, manager_id, employment_status, email, location, joining_date, role"),
+    ResourceType.EMPLOYEE_PROFILE: ("employees", "employee_id", "employee_id, first_name, last_name, full_name, department, job_title, manager_id, employment_status, email, location, joining_date, role"),
     ResourceType.EXPENSE: ("expenses", "expense_id", "expense_id, employee_id, approval_status, approver_id"),
     ResourceType.TICKET: ("tickets", "ticket_id", "ticket_id, employee_id"),
     ResourceType.APPROVAL: ("approval_records", "approval_id", "approval_id, entity_type, entity_id, approver_id, approval_status"),

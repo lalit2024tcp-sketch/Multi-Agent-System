@@ -463,3 +463,98 @@ def test_tool_guard_supports_async_operations(trusted_records, monkeypatch):
         assert asyncio.run(tool("EXP-OWN")) == "done"
     assert calls == ["EXP-OWN"]
     assert len(engine_calls) == 1
+
+
+def test_opt_in_context_receives_trusted_identity_and_actual_decision(trusted_records, monkeypatch):
+    observed = []
+    expected = guard.authorize
+    decisions = []
+    def spy(request):
+        result = expected(request)
+        decisions.append(result)
+        return result
+    monkeypatch.setattr(guard, "authorize", spy)
+
+    @authorized_tool(ResourceType.EXPENSE, Operation.READ)
+    def lookup(resource_id, *, _tool_authorization_context=None):
+        observed.append(_tool_authorization_context)
+        return "ok"
+
+    trusted = identity("MANAGER")
+    with resolved_scope(trusted):
+        assert lookup("EXP-REPORT") == "ok"
+    assert observed[0].identity.employee_id == trusted.employee_id
+    assert observed[0].identity.role == trusted.role
+    assert observed[0].decision is not decisions[0]
+    assert observed[0].decision.model_dump() == decisions[0].model_dump()
+
+
+def test_context_is_not_caller_controlled_and_mutations_do_not_leak(trusted_records):
+    received = []
+    @authorized_tool(ResourceType.EXPENSE, Operation.READ)
+    def lookup(resource_id, *, _tool_authorization_context=None):
+        received.append(_tool_authorization_context)
+        if len(received) == 1:
+            _tool_authorization_context.identity.role = ApplicationRole.SYSTEM_ADMIN
+            _tool_authorization_context.decision.allowed = False
+        return "ok"
+
+    with resolved_scope(identity()):
+        lookup("EXP-OWN")
+        lookup("EXP-OWN")
+        with pytest.raises(UntrustedIdentityArgument):
+            lookup("EXP-OWN", _tool_authorization_context={"role": "SYSTEM_ADMIN"})
+    assert received[0].identity.role == ApplicationRole.SYSTEM_ADMIN
+    assert received[1].identity.role == ApplicationRole.EMPLOYEE
+
+
+def test_context_absent_on_denial_and_resets_after_exception(trusted_records):
+    called = []
+    @authorized_tool(ResourceType.EXPENSE, Operation.READ)
+    def lookup(resource_id, *, _tool_authorization_context=None):
+        called.append(_tool_authorization_context)
+        raise RuntimeError("failed")
+
+    with resolved_scope(identity()):
+        with pytest.raises(RuntimeError):
+            lookup("EXP-OWN")
+        with pytest.raises(ToolAuthorizationDenied):
+            lookup("EXP-OTHER")
+    assert len(called) == 1 and called[0].decision.allowed
+
+
+def test_opt_in_context_is_available_to_async_tool_and_resets(trusted_records):
+    observed = []
+    @authorized_tool(ResourceType.EXPENSE, Operation.READ)
+    async def lookup(resource_id, *, _tool_authorization_context=None):
+        observed.append(_tool_authorization_context.identity.employee_id)
+        await asyncio.sleep(0)
+        return "ok"
+    with resolved_scope(identity()):
+        assert asyncio.run(lookup("EXP-OWN")) == "ok"
+    assert observed == ["EMP-0001"]
+
+
+def test_nested_and_concurrent_contexts_do_not_leak(trusted_records):
+    seen = []
+    @authorized_tool(ResourceType.TICKET, Operation.CREATE, resource_id_arg=None)
+    async def create(title, *, _tool_authorization_context=None):
+        await asyncio.sleep(0)
+        seen.append(_tool_authorization_context.identity.employee_id)
+        return "ok"
+
+    async def invoke(employee_id):
+        actor = identity(employee_id=employee_id)
+        with resolved_scope(actor):
+            assert await create("support") == "ok"
+
+    async def run():
+        with resolved_scope(identity()):
+            assert await create("parent") == "ok"
+            with resolved_scope(identity(employee_id="EMP-0003")):
+                assert await create("nested") == "ok"
+            assert await create("parent-again") == "ok"
+            await asyncio.gather(invoke("EMP-0001"), invoke("EMP-0002"))
+
+    asyncio.run(run())
+    assert seen == ["EMP-0001", "EMP-0003", "EMP-0001", "EMP-0001", "EMP-0002"]

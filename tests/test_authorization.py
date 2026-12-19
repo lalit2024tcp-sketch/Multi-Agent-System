@@ -29,16 +29,19 @@ def records(monkeypatch):
             "employee_id": "EMP-0002", "full_name": "Report Person", "department": "IT",
             "job_title": "Engineer", "manager_id": "EMP-0001", "employment_status": "Active",
             "email": "hidden@example.test", "location": "Pune", "joining_date": "2020-01-01", "role": "Employee",
+            "first_name": "Report", "last_name": "Person",
         },
         (ResourceType.EMPLOYEE_PROFILE, "EMP-0001"): {
             "employee_id": "EMP-0001", "full_name": "Actor Person", "department": "IT",
             "job_title": "Engineer", "manager_id": None, "employment_status": "Active",
             "email": "actor@example.test", "location": "Pune", "joining_date": "2020-01-01", "role": "Employee",
+            "first_name": "Actor", "last_name": "Person",
         },
         (ResourceType.EMPLOYEE_PROFILE, "EMP-0003"): {
             "employee_id": "EMP-0003", "full_name": "Other Person", "department": "IT",
             "job_title": "Engineer", "manager_id": "EMP-0002", "employment_status": "Active",
             "email": "hidden@example.test", "location": "Pune", "joining_date": "2020-01-01", "role": "Employee",
+            "first_name": "Other", "last_name": "Person",
         },
     }
     monkeypatch.setattr(auth_service, "get_trusted_resource", lambda res, rid: data.get((res, rid)))
@@ -121,6 +124,18 @@ def test_employee_profile_field_allowlists_and_pending_self_policy(records):
     assert not forbidden.allowed and forbidden.reason_code is AuthorizationReason.FIELD_NOT_PERMITTED
     self_profile = authorize(request(ident(), ResourceType.EMPLOYEE_PROFILE, Operation.READ, "EMP-0001", ["department"]))
     assert not self_profile.allowed and self_profile.reason_code is AuthorizationReason.FIELD_POLICY_PENDING
+
+
+@pytest.mark.parametrize("field", ["first_name", "last_name"])
+def test_hr_admin_can_read_name_fields_but_manager_cannot(records, field):
+    assert authorize(request(ident("HR_ADMIN"), ResourceType.EMPLOYEE_PROFILE, Operation.READ, "EMP-0002", [field])).allowed
+    denied = authorize(request(ident("MANAGER"), ResourceType.EMPLOYEE_PROFILE, Operation.READ, "EMP-0002", [field]))
+    assert not denied.allowed and denied.reason_code is AuthorizationReason.FIELD_NOT_PERMITTED
+
+
+def test_hr_admin_can_read_all_employee_profile_fields(records):
+    fields = ["employee_id", "first_name", "last_name", "full_name", "department", "job_title", "manager_id", "employment_status", "email", "location", "joining_date", "role"]
+    assert authorize(request(ident("HR_ADMIN"), ResourceType.EMPLOYEE_PROFILE, Operation.READ, "EMP-0002", fields)).allowed
 
 
 def test_status_policy_and_general_reads(records):
