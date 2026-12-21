@@ -14,7 +14,7 @@ import logging
 from inspect import Parameter, iscoroutinefunction, signature
 from typing import Any, Callable, Iterator, TypeVar
 
-from pydantic import ValidationError, BaseModel, RootModel, TypeAdapter
+from pydantic import AliasChoices, AliasPath, ValidationError, BaseModel, RootModel, TypeAdapter
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.schemas.authorization import (
@@ -144,7 +144,6 @@ def _reject_identity_arguments(values: dict[str, Any]) -> None:
 
 def _validation_data(value: Any, annotation: Any = Any) -> Any:
     """Copy supported containers and raw stored model fields without serializers."""
-    origin = getattr(annotation, "__origin__", None)
     args = getattr(annotation, "__args__", ())
     if annotation is Any:
         return value
@@ -158,14 +157,24 @@ def _validation_data(value: Any, annotation: Any = Any) -> Any:
             raise ValueError("Pydantic argument cannot be inspected safely")
         if isinstance(value, RootModel):
             root = object.__getattribute__(value, "root")
-            return _validation_data(root, args[0] if args else Any)
+            root_type = type(value).model_fields["root"].annotation
+            return _validation_data(root, root_type)
         model_type = annotation if isinstance(annotation, type) and issubclass(annotation, BaseModel) else type(value)
         declared_fields = getattr(model_type, "model_fields", {})
         data = {}
         for key, item in fields.items():
             field = declared_fields.get(key)
-            output_key = field.alias or key if field else key
-            data[output_key] = _validation_data(item, field.annotation if field else Any)
+            if not field:
+                data[key] = _validation_data(item)
+                continue
+            alias = field.validation_alias or field.alias or key
+            if isinstance(alias, AliasChoices):
+                alias = alias.choices[0]
+            path = alias.path if isinstance(alias, AliasPath) else (alias,)
+            target = data
+            for path_part in path[:-1]:
+                target = target.setdefault(path_part, {})
+            target[path[-1]] = _validation_data(item, field.annotation)
         if extras:
             data.update({key: _validation_data(item, Any) for key, item in extras.items()})
         return data
