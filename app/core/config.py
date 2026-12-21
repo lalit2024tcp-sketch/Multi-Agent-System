@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     intent_model: NonEmptyString = "gemini-3.8-flash"
     max_step_retries: int = Field(default=2, ge=0, le=2)
     retry_backoff_seconds: float = Field(default=0.5, ge=0, le=5)
+    execution_timeout_seconds: float = Field(default=60, gt=0, le=300)
 
     @field_validator("database_url")
     @classmethod

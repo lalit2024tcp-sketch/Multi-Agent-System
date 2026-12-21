@@ -15,7 +15,7 @@ from inspect import Parameter, iscoroutinefunction, signature
 from typing import Any, Callable, Iterator, TypeVar
 
 from pydantic import ValidationError
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.schemas.authorization import (
@@ -220,8 +220,16 @@ def authorized_tool(
             try:
                 bound = function_signature.bind(*args, **kwargs)
                 bound.apply_defaults()
-                return dict(bound.arguments)
-            except TypeError as exc:
+                values = dict(bound.arguments)
+                for name, parameter in function_signature.parameters.items():
+                    if name == _AUTHORIZATION_CONTEXT_ARGUMENT or name not in values:
+                        continue
+                    annotation = parameter.annotation
+                    if annotation is Parameter.empty or isinstance(values[name], BaseModel):
+                        continue
+                    values[name] = TypeAdapter(annotation, config=ConfigDict(strict=True)).validate_python(values[name])
+                return values
+            except (TypeError, ValidationError) as exc:
                 raise UntrustedIdentityArgument("Tool arguments are invalid") from exc
 
         if iscoroutinefunction(function):

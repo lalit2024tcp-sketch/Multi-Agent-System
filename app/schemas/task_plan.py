@@ -6,11 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class TaskPlanStep(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    step_id: str = Field(min_length=1)
-    description: str = Field(min_length=1)
-    assigned_agent: str = Field(min_length=1)
-    expected_output: str = Field(min_length=1)
-    depends_on: list[str] = Field(default_factory=list)
+    step_id: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=1000)
+    assigned_agent: str = Field(min_length=1, max_length=80)
+    expected_output: str = Field(min_length=1, max_length=500)
+    depends_on: list[str] = Field(default_factory=list, max_length=8)
     requires_approval: bool = False
     expense_id: str | None = None
 
@@ -26,9 +26,9 @@ class TaskPlanStep(BaseModel):
 class TaskPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    task_id: str = Field(min_length=1)
-    description: str = Field(min_length=1)
-    steps: list[TaskPlanStep] = Field(min_length=1)
+    task_id: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1, max_length=1000)
+    steps: list[TaskPlanStep] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def validate_steps(self) -> "TaskPlan":

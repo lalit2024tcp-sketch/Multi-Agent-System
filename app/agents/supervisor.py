@@ -1,6 +1,7 @@
 """Google ADK Supervisor agent foundation."""
 
 from dataclasses import dataclass
+import re
 import asyncio
 import logging
 from uuid import uuid4
@@ -10,6 +11,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google import genai
 from google.genai import types
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.registry import create_specialist_agents
 from app.core.config import get_settings
@@ -17,6 +19,7 @@ from app.repositories.tasks import audit_workflow_event, get_task_state, increme
 from app.schemas.intent import IntentDomain, StructuredIntent
 from app.schemas.identity import EmployeeIdentity
 from app.schemas.task_plan import TaskPlan
+from app.schemas.tool_response import ToolResponse
 from app.services.intent_analyzer import IntentAnalyzer
 from app.services.tool_authorization import ToolAuthorizationDenied, ToolAuthorizationFailure, UntrustedIdentityArgument, trusted_identity_scope
 from app.tools.approval import workflow_approval_request
@@ -70,6 +73,21 @@ class OrchestrationResult:
     message: str | None = None
     agent_results: list[SpecialistResult] | None = None
     task_plan: TaskPlan | None = None
+
+
+class OutputResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    text: str = Field(min_length=1, max_length=12000)
+    status: str = Field(pattern="^(completed|partial_failure)$")
+
+
+def _claim_tokens(text: str) -> list[str]:
+    return [token for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text) if len(token) > 3]
+
+
+def _filter_sensitive_output(text: str) -> str:
+    text = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", "[redacted email]", text, flags=re.I)
+    return re.sub(r"\b(?:\d[ -]*?){13,19}\b", "[redacted number]", text)
 
 
 def route_intent(intent: StructuredIntent, specialists: dict[str, Agent]) -> RoutingOutcome:
@@ -176,6 +194,13 @@ async def handle_request(
     request: str, identity: EmployeeIdentity, session_id: str, resume_task_id: str | None = None
 ) -> OrchestrationResult:
     """Analyze, route, run selected specialists, and synthesize their results."""
+    if not isinstance(request, str) or not request.strip() or len(request) > 4000:
+        return OrchestrationResult(False, message="Request must contain 1 to 4000 characters.")
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
+        return OrchestrationResult(False, message="Session ID is invalid.")
+    if resume_task_id is not None and (not resume_task_id.strip() or len(resume_task_id) > 100):
+        return OrchestrationResult(False, message="Task ID is invalid.")
+    request = request.strip()
     settings = get_settings()
     context_key = (identity.employee_id, session_id)
     history = _conversation_context.setdefault(context_key, [])
@@ -325,7 +350,10 @@ async def handle_request(
             retries = 0
             while True:
                 try:
-                    text = await _invoke_specialist(agent, task, settings.app_name, identity, session_id)
+                    text = await asyncio.wait_for(
+                        _invoke_specialist(agent, task, settings.app_name, identity, session_id),
+                        timeout=settings.execution_timeout_seconds,
+                    )
                     break
                 except (ToolAuthorizationDenied, UntrustedIdentityArgument, ValueError):
                     raise
@@ -367,7 +395,9 @@ async def handle_request(
             [*(f"{result.agent} succeeded: {result.response}" for result in successful),
              *(f"{result.agent} failed: {result.message}" for result in failed)]
         )
-        return OrchestrationResult(False, response=summary, message="Partial failure.", agent_results=results, task_plan=plan)
+        summary = _filter_sensitive_output(summary)
+        OutputResponse(text=summary, status="partial_failure")
+        return OrchestrationResult(False, response=summary, message="Partial failure: some steps failed.", agent_results=results, task_plan=plan)
 
     prompt = "Synthesize these specialist responses into a concise answer to the user's request. " \
         "Use only their results and do not add unsupported claims.\n\n" \
@@ -384,9 +414,17 @@ async def handle_request(
         )
         if not response.text:
             raise ValueError("Synthesis returned no response")
+        # Treat specialist outputs as the only evidence and reject synthesis that
+        # introduces new factual wording; a safe evidence-only fallback is returned.
+        answer = response.text.strip()
+        evidence = "\n".join(result.response or "" for result in successful)
+        if not answer or any(term.casefold() not in evidence.casefold() for term in _claim_tokens(answer)):
+            answer = "Here are the results provided by the specialists:\n" + evidence
+        answer = _filter_sensitive_output(answer)
+        answer = OutputResponse(text=answer, status="completed").text
         update_task_status(identity.employee_id, session_id, plan.task_id, "completed")
-        history.append(f"Assistant: {response.text}")
-        return OrchestrationResult(True, response=response.text, agent_results=results, task_plan=plan)
+        history.append(f"Assistant: {answer}")
+        return OrchestrationResult(True, response=answer, agent_results=results, task_plan=plan)
     except Exception:
         logger.exception("Response synthesis failed")
         update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Response synthesis failed.")
