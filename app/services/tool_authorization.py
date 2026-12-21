@@ -238,7 +238,12 @@ def authorized_tool(
                 identity, decision, resource_id = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
                 bound[_AUTHORIZATION_CONTEXT_ARGUMENT] = _immutable_context(identity, decision, resource_id) if context_parameter is not None else None
                 bound.pop(_AUTHORIZATION_CONTEXT_ARGUMENT, None) if context_parameter is None else None
-                return await function(**bound)
+                call_bound = function_signature.bind(*args, **kwargs)
+                call_bound.apply_defaults()
+                call_bound.arguments.update({k: v for k, v in bound.items() if k != _AUTHORIZATION_CONTEXT_ARGUMENT})
+                if context_parameter is not None:
+                    call_bound.arguments[_AUTHORIZATION_CONTEXT_ARGUMENT] = bound[_AUTHORIZATION_CONTEXT_ARGUMENT]
+                return await function(*call_bound.args, **call_bound.kwargs)
             return async_wrapper  # type: ignore[return-value]
 
         @wraps(function)
@@ -247,7 +252,12 @@ def authorized_tool(
             identity, decision, resource_id = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
             if context_parameter is not None:
                 bound[_AUTHORIZATION_CONTEXT_ARGUMENT] = _immutable_context(identity, decision, resource_id)
-            return function(**bound)
+            call_bound = function_signature.bind(*args, **kwargs)
+            call_bound.apply_defaults()
+            call_bound.arguments.update({k: v for k, v in bound.items() if k != _AUTHORIZATION_CONTEXT_ARGUMENT})
+            if context_parameter is not None:
+                call_bound.arguments[_AUTHORIZATION_CONTEXT_ARGUMENT] = bound[_AUTHORIZATION_CONTEXT_ARGUMENT]
+            return function(*call_bound.args, **call_bound.kwargs)
 
         return wrapper  # type: ignore[return-value]
 

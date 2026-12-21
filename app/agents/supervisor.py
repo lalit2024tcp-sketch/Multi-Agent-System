@@ -74,18 +74,30 @@ class OrchestrationResult:
     agent_results: list[SpecialistResult] | None = None
     task_plan: TaskPlan | None = None
 
+    def __post_init__(self):
+        status = "completed" if self.success else ("partial_failure" if self.response else "failed")
+        if self.response is not None:
+            self.response = _validated_output(self.response, status)
+        if self.message is not None:
+            self.message = _validated_output(self.message, status)
+
 
 class OutputResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     text: str = Field(min_length=1, max_length=12000)
-    status: str = Field(pattern="^(completed|partial_failure)$")
+    status: str = Field(pattern="^(completed|partial_failure|failed)$")
+
+
+def _validated_output(text: str, status: str) -> str:
+    text = _filter_sensitive_output(text)
+    if len(text) > 12000:
+        text = text[:11990] + "…[truncated]"
+    return OutputResponse.model_validate({"text": text, "status": status}).text
 
 
 def _result(success: bool, *, response: str | None = None, message: str | None = None,
             agent_results=None, task_plan=None, status: str | None = None) -> OrchestrationResult:
-    text = _filter_sensitive_output(response or message or "Request could not be completed.")
-    if len(text) > 12000:
-        text = text[:11990] + "…[truncated]"
+    text = response or message or "Request could not be completed."
     safe_status = status or ("completed" if success else "partial_failure" if response else "failed")
     validated = OutputResponse.model_validate({"text": text, "status": safe_status})
     return OrchestrationResult(success, response=validated.text if response is not None else None,
@@ -431,7 +443,6 @@ async def handle_request(
         answer = _filter_sensitive_output(answer)
         if len(answer) > 12000:
             answer = "Here are the results provided by the specialists:\n" + evidence
-        answer = OutputResponse.model_validate({"text": answer, "status": "completed"}).text
         update_task_status(identity.employee_id, session_id, plan.task_id, "completed")
         history.append(f"Assistant: {answer}")
         return _result(True, response=answer, agent_results=results, task_plan=plan, status="completed")
