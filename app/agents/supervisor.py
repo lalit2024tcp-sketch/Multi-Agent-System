@@ -11,12 +11,16 @@ from google.genai import types
 
 from app.agents.registry import create_specialist_agents
 from app.core.config import get_settings
+from app.repositories.tasks import get_task_state, save_task_plan, update_step_status, update_task_status
 from app.schemas.intent import IntentDomain, StructuredIntent
 from app.schemas.identity import EmployeeIdentity
+from app.schemas.task_plan import TaskPlan
 from app.services.intent_analyzer import IntentAnalyzer
 from app.services.tool_authorization import trusted_identity_scope
 
 logger = logging.getLogger(__name__)
+_session_service = InMemorySessionService()
+_conversation_context: dict[tuple[str, str], list[str]] = {}
 
 
 SPECIALIST_BY_DOMAIN = {
@@ -62,6 +66,7 @@ class OrchestrationResult:
     response: str | None = None
     message: str | None = None
     agent_results: list[SpecialistResult] | None = None
+    task_plan: TaskPlan | None = None
 
 
 def route_intent(intent: StructuredIntent, specialists: dict[str, Agent]) -> RoutingOutcome:
@@ -92,14 +97,48 @@ def route_request(intent: StructuredIntent) -> RoutingOutcome:
     return route_intent(intent, create_specialist_agents())
 
 
-async def _invoke_specialist(agent: Agent, task: str, app_name: str, identity: EmployeeIdentity) -> str:
-    sessions = InMemorySessionService()
-    session = await sessions.create_session(app_name=app_name, user_id="requester")
-    runner = Runner(agent=agent, app_name=app_name, session_service=sessions)
+async def _create_task_plan(
+    request: str, intent: StructuredIntent, agents: list[Agent], conversation_context: str
+) -> TaskPlan:
+    """Ask the LLM to form executable steps using only routed specialists."""
+    response = await genai.Client().aio.models.generate_content(
+        model=get_settings().intent_model,
+        contents=(
+            "Create a concise task plan for this request using the structured intent and only the listed "
+            "agents. Return a task ID, task description, and execution steps with unique step IDs, "
+            "descriptions, assigned agent names, and expected outputs. Do not add agents or execute work.\n"
+            f"Conversation context: {conversation_context or 'No prior conversation.'}\n"
+            f"Request: {request}\nIntent: {intent.model_dump_json()}\n"
+            f"Available agents: {', '.join(agent.name for agent in agents)}"
+        ),
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=TaskPlan,
+        ),
+    )
+    if response.parsed is not None:
+        return TaskPlan.model_validate(response.parsed)
+    if response.text:
+        return TaskPlan.model_validate_json(response.text)
+    raise ValueError("Planner returned no structured task plan")
+
+
+async def _invoke_specialist(
+    agent: Agent, task: str, app_name: str, identity: EmployeeIdentity, session_id: str
+) -> str:
+    user_id = identity.employee_id
+    session = await _session_service.get_session(
+        app_name=app_name, user_id=user_id, session_id=session_id
+    )
+    if session is None:
+        session = await _session_service.create_session(
+            app_name=app_name, user_id=user_id, session_id=session_id
+        )
+    runner = Runner(agent=agent, app_name=app_name, session_service=_session_service)
     response_text = None
     with trusted_identity_scope(identity.employee_id):
         async for event in runner.run_async(
-            user_id=session.user_id,
+            user_id=user_id,
             session_id=session.id,
             new_message=types.Content(role="user", parts=[types.Part(text=task)]),
         ):
@@ -110,16 +149,41 @@ async def _invoke_specialist(agent: Agent, task: str, app_name: str, identity: E
     return response_text
 
 
-async def handle_request(request: str, identity: EmployeeIdentity) -> OrchestrationResult:
+async def handle_request(
+    request: str, identity: EmployeeIdentity, session_id: str, resume_task_id: str | None = None
+) -> OrchestrationResult:
     """Analyze, route, run selected specialists, and synthesize their results."""
     settings = get_settings()
-    try:
-        intent = await IntentAnalyzer().analyze(request)
-        routing = route_request(intent)
-    except Exception:
-        return OrchestrationResult(False, message="Intent analysis or routing failed.")
+    context_key = (identity.employee_id, session_id)
+    history = _conversation_context.setdefault(context_key, [])
+    conversation_context = "\n".join(history)
+    resumed_steps: dict = {}
+    if resume_task_id:
+        try:
+            state = get_task_state(identity.employee_id, session_id, resume_task_id)
+            if state is None:
+                return OrchestrationResult(False, message="Task was not found for this user and session.")
+            if state["status"] == "completed":
+                return OrchestrationResult(False, message="Task is already complete.", task_plan=state["plan"])
+            if state["status"] == "failed":
+                return OrchestrationResult(False, message="Failed task cannot be resumed.", task_plan=state["plan"])
+            plan = state["plan"]
+            resumed_steps = state["steps"]
+            available = {agent.name: agent for agent in create_specialist_agents() .values()}
+            if any(step.assigned_agent not in available for step in plan.steps):
+                return OrchestrationResult(False, message="Task references an unavailable specialist.", task_plan=plan)
+            update_task_status(identity.employee_id, session_id, plan.task_id, "running")
+        except Exception:
+            logger.exception("Persisted task could not be resumed")
+            return OrchestrationResult(False, message="Task could not be resumed.")
+    else:
+        try:
+            intent = await IntentAnalyzer().analyze(request, conversation_context)
+            routing = route_request(intent)
+        except Exception:
+            return OrchestrationResult(False, message="Intent analysis or routing failed.")
 
-    if routing.clarification_required:
+    if not resume_task_id and routing.clarification_required:
         try:
             response = await genai.Client().aio.models.generate_content(
                 model=settings.intent_model,
@@ -134,42 +198,69 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
         except Exception:
             logger.exception("Clarification generation failed")
             question = None
-        return OrchestrationResult(False, message=question or "Could you clarify what you would like help with?")
-    if routing.message:
+        clarification = question or "Could you clarify what you would like help with?"
+        history.extend((f"User: {request}", f"Supervisor: {clarification}"))
+        return OrchestrationResult(False, message=clarification)
+    if not resume_task_id and routing.message:
         return OrchestrationResult(False, message=routing.message)
-    if len(routing.agents) == 1:
-        agent = routing.agents[0]
+    if not resume_task_id:
         try:
-            response = await _invoke_specialist(agent, request, settings.app_name, identity)
-            result = SpecialistResult(agent.name, True, response=response)
-            return OrchestrationResult(True, response=response, agent_results=[result])
+            plan = await _create_task_plan(request, intent, routing.agents, conversation_context)
+            available = {agent.name: agent for agent in routing.agents}
+            invalid_agents = sorted({step.assigned_agent for step in plan.steps} - set(available))
+            if invalid_agents:
+                return OrchestrationResult(False, message="Task plan assigned a step to an unavailable specialist.", task_plan=plan)
+            save_task_plan(identity.employee_id, session_id, plan)
+            update_task_status(identity.employee_id, session_id, plan.task_id, "running")
+        except ValueError:
+            logger.exception("Generated task plan was invalid")
+            return OrchestrationResult(False, message="Generated task plan is invalid.")
         except Exception:
-            logger.exception("Single specialist execution failed: %s", agent.name)
-            result = SpecialistResult(agent.name, False, message="Specialist execution failed.")
-            return OrchestrationResult(False, message="Specialist execution failed.", agent_results=[result])
-    results = []
-    for agent in routing.agents:
+            logger.exception("Task planning failed")
+            return OrchestrationResult(False, message="Task planning failed.")
+
+    results = [
+        SpecialistResult(available[step.assigned_agent].name, True, response=resumed_steps[step.step_id]["output"])
+        for step in plan.steps if resumed_steps.get(step.step_id, {}).get("status") == "completed"
+    ]
+    completed_steps: set[str] = {step.step_id for step in plan.steps if resumed_steps.get(step.step_id, {}).get("status") == "completed"}
+    for step in plan.execution_steps():
+        if step.step_id in completed_steps:
+            continue
+        if not set(step.depends_on).issubset(completed_steps):
+            return OrchestrationResult(False, message="Task prerequisites were not completed.", agent_results=results, task_plan=plan)
+        agent = available[step.assigned_agent]
         try:
-            task = (f"Handle only the {agent.name.removesuffix('_agent').replace('_', ' ')} portion "
-                    f"of this request: {request}\nRelevant classification: {intent.classification_summary}\n"
-                    f"Primary intent: {intent.primary_intent}; related intents: "
-                    f"{', '.join(intent.secondary_intents) or 'none'}. "
-                    "Ignore portions outside your assigned domain and report only your findings or actions.")
-            text = await _invoke_specialist(agent, task, settings.app_name, identity)
+            update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "running")
+            task = (
+                f"Conversation context:\n{conversation_context or 'No prior conversation.'}\n"
+                f"Task: {plan.description}\nStep: {step.description}\n"
+                f"Expected output: {step.expected_output}"
+            )
+            text = await _invoke_specialist(agent, task, settings.app_name, identity, session_id)
+            update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "completed", output=text)
             results.append(SpecialistResult(agent.name, True, response=text))
+            completed_steps.add(step.step_id)
         except Exception:
             logger.exception("Specialist execution failed: %s", agent.name)
+            update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "failed", error="Specialist execution failed.")
             results.append(SpecialistResult(agent.name, False, message="Specialist execution failed."))
+            break
 
+    history.extend((f"User: {request}", "Task results: " + "\n".join(
+        f"{result.agent}: {result.response or result.message}" for result in results
+    )))
     successful = [result for result in results if result.success]
     failed = [result for result in results if not result.success]
     if not successful:
-        return OrchestrationResult(False, message="No specialist completed the request.", agent_results=results)
+            update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "No specialist completed the request.")
+            return OrchestrationResult(False, message="No specialist completed the request.", agent_results=results, task_plan=plan)
     if failed:
+        update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "One or more specialist steps failed.")
         summary = "Some requested work could not be completed. Completed specialist results follow.\n" + "\n".join(
             f"{result.agent}: {result.response}" for result in successful
         )
-        return OrchestrationResult(False, response=summary, message="Partial failure.", agent_results=results)
+        return OrchestrationResult(False, response=summary, message="Partial failure.", agent_results=results, task_plan=plan)
 
     prompt = "Synthesize these specialist responses into a concise answer to the user's request. " \
         "Use only their results and do not add unsupported claims.\n\n" \
@@ -186,15 +277,20 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
         )
         if not response.text:
             raise ValueError("Synthesis returned no response")
-        return OrchestrationResult(True, response=response.text, agent_results=results)
+        update_task_status(identity.employee_id, session_id, plan.task_id, "completed")
+        history.append(f"Assistant: {response.text}")
+        return OrchestrationResult(True, response=response.text, agent_results=results, task_plan=plan)
     except Exception:
         logger.exception("Response synthesis failed")
-        return OrchestrationResult(False, message="Response synthesis failed.", agent_results=results)
+        update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Response synthesis failed.")
+        return OrchestrationResult(False, message="Response synthesis failed.", agent_results=results, task_plan=plan)
 
 
-async def handle_single_agent_request(request: str, identity: EmployeeIdentity) -> OrchestrationResult:
+async def handle_single_agent_request(
+    request: str, identity: EmployeeIdentity, session_id: str
+) -> OrchestrationResult:
     """Backward-compatible entry point for single-specialist requests."""
-    result = await handle_request(request, identity)
+    result = await handle_request(request, identity, session_id)
     if result.agent_results is not None and len(result.agent_results) != 1:
         return OrchestrationResult(False, message="Request does not route to exactly one specialist.", agent_results=result.agent_results)
     return result

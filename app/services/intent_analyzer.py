@@ -18,7 +18,7 @@ class IntentAnalyzer:
         self._client = genai.Client()
         self._model = get_settings().intent_model
 
-    async def analyze(self, request: str) -> StructuredIntent:
+    async def analyze(self, request: str, conversation_context: str = "") -> StructuredIntent:
         """Return intent fields for a natural-language request."""
         if not request.strip():
             raise ValueError("request must not be empty")
@@ -34,7 +34,9 @@ class IntentAnalyzer:
                     "sensitive actions, and a concise classification summary. Ask for "
                     "clarification only when missing or ambiguous information materially "
                     "affects the outcome; low confidence alone is not sufficient. Do not "
-                    "include chain-of-thought.\n\nRequest:\n" + request
+                    "include chain-of-thought.\n\nConversation context:\n"
+                    + (conversation_context or "No prior conversation.")
+                    + "\n\nCurrent request:\n" + request
                 ),
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
