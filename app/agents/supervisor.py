@@ -117,17 +117,18 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
         intent = await IntentAnalyzer().analyze(request)
         routing = route_request(intent)
     except Exception:
-        logger.exception("Intent analysis or routing failed")
         return OrchestrationResult(False, message="Intent analysis or routing failed.")
 
     if routing.clarification_required:
         try:
             response = await genai.Client().aio.models.generate_content(
                 model=settings.intent_model,
-                contents=("Ask one concise, specific clarification question needed to classify this request. "
-                          "Use the intent summary as context, but do not invent missing details. "
-                          "Do not answer or execute it. Request: " + request + "\n"
-                          "Clarification reason: " + intent.classification_summary),
+                contents=(
+                    "Ask one concise, specific clarification question needed to classify this request. "
+                    "Use the classification summary as the reason clarification is needed; turn it into "
+                    "a clear question without inventing details. Do not answer or execute the request.\n"
+                    f"Request: {request}\nClarification reason: {intent.classification_summary}"
+                ),
             )
             question = response.text
         except Exception:
@@ -187,6 +188,7 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
             raise ValueError("Synthesis returned no response")
         return OrchestrationResult(True, response=response.text, agent_results=results)
     except Exception:
+        logger.exception("Response synthesis failed")
         return OrchestrationResult(False, message="Response synthesis failed.", agent_results=results)
 
 

@@ -25,21 +25,21 @@ class IntentAnalyzer:
 
         try:
             response = await self._client.aio.models.generate_content(
-            model=self._model,
-            contents=(
-                "Classify this request for an enterprise assistant. Return all fields "
-                "in the required schema. Include primary and secondary intents, all "
-                "relevant domains, complexity, whether decomposition or clarification "
-                "is required, confidence from 0 to 1, extracted entities, potentially "
-                "sensitive actions, and a concise classification summary. Ask for "
-                "clarification only when missing or ambiguous information materially "
-                "affects the outcome; low confidence alone is not sufficient. Do not "
-                "include chain-of-thought.\n\nRequest:\n" + request
-            ),
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=StructuredIntent,
-            ),
+                model=self._model,
+                contents=(
+                    "Classify this request for an enterprise assistant. Return all fields "
+                    "in the required schema. Include primary and secondary intents, all "
+                    "relevant domains, complexity, whether decomposition or clarification "
+                    "is required, confidence from 0 to 1, extracted entities, potentially "
+                    "sensitive actions, and a concise classification summary. Ask for "
+                    "clarification only when missing or ambiguous information materially "
+                    "affects the outcome; low confidence alone is not sufficient. Do not "
+                    "include chain-of-thought.\n\nRequest:\n" + request
+                ),
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=StructuredIntent,
+                ),
             )
         except Exception:
             logger.exception("Intent model request failed")
