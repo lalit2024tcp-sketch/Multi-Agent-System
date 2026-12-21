@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import Enum
 from functools import wraps
+import logging
 from inspect import Parameter, iscoroutinefunction, signature
 from typing import Any, Callable, Iterator, TypeVar
 
@@ -31,6 +32,7 @@ _current_identity: ContextVar[EmployeeIdentity | None] = ContextVar(
 )
 _IDENTITY_ARGUMENTS = frozenset({"employee_id", "identity", "role", "manager_id", "employment_status"})
 _AUTHORIZATION_CONTEXT_ARGUMENT = "_tool_authorization_context"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -182,11 +184,14 @@ def _authorize_tool(
     except Exception as exc:
         raise ToolAuthorizationFailure("Tool authorization could not be completed") from exc
     if not decision.allowed:
-        with database_connection() as connection:
-            connection.execute(
-                "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES (?, 'authorization_denied', ?, ?, ?)",
-                (identity.employee_id, resource.value, resource_id or "", f"operation={operation.value}; reason={decision.reason_code.value}"),
-            )
+        try:
+            with database_connection() as connection:
+                connection.execute(
+                    "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES (?, 'authorization_denied', ?, ?, ?)",
+                    (identity.employee_id, resource.value, resource_id or "", f"operation={operation.value}; reason={decision.reason_code.value}"),
+                )
+        except Exception:
+            logger.exception("Authorization denial audit write failed")
         raise ToolAuthorizationDenied(decision)
     return identity, decision, resource_id
 

@@ -13,7 +13,7 @@ from google.genai import types
 
 from app.agents.registry import create_specialist_agents
 from app.core.config import get_settings
-from app.repositories.tasks import audit_workflow_event, get_task_state, increment_step_retry, save_task_plan, update_step_status, update_task_status
+from app.repositories.tasks import audit_workflow_event, get_task_state, increment_step_retry, save_task_plan, update_step_status, update_task_status, update_workflow_status
 from app.schemas.intent import IntentDomain, StructuredIntent
 from app.schemas.identity import EmployeeIdentity
 from app.schemas.task_plan import TaskPlan
@@ -257,11 +257,6 @@ async def handle_request(
             if invalid_agents:
                 return OrchestrationResult(False, message="Task plan assigned a step to an unavailable specialist.", task_plan=plan)
             save_task_plan(identity.employee_id, session_id, plan, request)
-            for step in plan.steps:
-                if step.requires_approval:
-                    approval = workflow_approval_request(step.expense_id, session_id, plan.task_id, step.step_id)
-                    if approval.status.value != "success":
-                        return OrchestrationResult(False, message="Expense approval request could not be created.", task_plan=plan)
             update_task_status(identity.employee_id, session_id, plan.task_id, "running")
         except ValueError:
             logger.exception("Generated task plan was invalid")
@@ -284,23 +279,25 @@ async def handle_request(
             with trusted_identity_scope(identity.employee_id):
                 approval = workflow_approval_request(step.expense_id, session_id, plan.task_id, step.step_id)
             data = approval.data if approval.status.value == "success" else None
-            if not data or data.get("status") == "Pending":
-                update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "BLOCKED")
-                update_task_status(identity.employee_id, session_id, plan.task_id, "BLOCKED", "Expense approval is pending.")
-                if resumed_steps.get(step.step_id, {}).get("status") != "BLOCKED":
-                    audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
-                                         "workflow_blocked_for_approval", "Approval is pending")
+            if not data:
+                update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                       "failed", "failed", "Approval request failed.", "workflow_approval_request_failed")
+                return OrchestrationResult(False, message="Expense approval request failed.", agent_results=results, task_plan=plan)
+            if data.get("status") == "Pending":
+                update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                       "BLOCKED", "BLOCKED", "Expense approval is pending.",
+                                       "workflow_blocked_for_approval",
+                                       audit_event=resumed_steps.get(step.step_id, {}).get("status") != "BLOCKED")
                 return OrchestrationResult(False, message="Task is blocked pending expense approval.", agent_results=results, task_plan=plan)
             if data.get("status") == "Rejected":
-                update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "failed", error="Expense approval was rejected.")
-                update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Expense approval was rejected.")
-                audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
-                                     "workflow_failed_approval_rejected", f"approval_id={data.get('approval_id')}")
+                update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                       "failed", "failed", f"Expense approval rejected; approval_id={data.get('approval_id')}",
+                                       "workflow_failed_approval_rejected")
                 return OrchestrationResult(False, message="Expense approval was rejected; task step was not executed.", agent_results=results, task_plan=plan)
             if data.get("status") != "Approved" or data.get("expense_status") != "Approved":
-                update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Approved expense state could not be verified.")
-                audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
-                                     "workflow_failed_approval_state", f"approval_id={data.get('approval_id')}")
+                update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                       "failed", None, f"Approved expense state invalid; approval_id={data.get('approval_id')}",
+                                       "workflow_failed_approval_state")
                 return OrchestrationResult(False, message="Approved expense state could not be verified.", agent_results=results, task_plan=plan)
         agent = available[step.assigned_agent]
         try:
@@ -333,9 +330,8 @@ async def handle_request(
             completed_steps.add(step.step_id)
         except Exception:
             logger.exception("Specialist execution failed: %s", agent.name)
-            update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "failed", error="Specialist execution failed.")
-            audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
-                                 "workflow_step_failed", "Specialist execution failed")
+            update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                   "failed", "failed", "Specialist execution failed.", "workflow_step_failed")
             results.append(SpecialistResult(agent.name, False, message="Specialist execution failed."))
             break
 

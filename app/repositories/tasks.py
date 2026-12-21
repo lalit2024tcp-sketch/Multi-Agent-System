@@ -36,8 +36,6 @@ def save_task_plan(employee_id: str, session_id: str, plan: TaskPlan, original_r
             connection.execute("ALTER TABLE task_steps ADD COLUMN expense_id TEXT")
         if "retry_count" not in step_columns:
             connection.execute("ALTER TABLE task_steps ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
-        if "retry_count" not in step_columns:
-            connection.execute("ALTER TABLE task_steps ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
         connection.execute(
             """INSERT INTO task_runs
                (employee_id, session_id, task_id, description, plan_json, original_request, status, error)
@@ -75,6 +73,8 @@ def get_task_state(employee_id: str, session_id: str, task_id: str) -> dict | No
             connection.execute("ALTER TABLE task_steps ADD COLUMN requires_approval INTEGER NOT NULL DEFAULT 0")
         if "expense_id" not in step_columns:
             connection.execute("ALTER TABLE task_steps ADD COLUMN expense_id TEXT")
+        if "retry_count" not in step_columns:
+            connection.execute("ALTER TABLE task_steps ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
         steps = connection.execute(
             "SELECT step_id, status, output, error, requires_approval, expense_id, retry_count FROM task_steps WHERE employee_id = ? AND session_id = ? AND task_id = ?",
             (employee_id, session_id, task_id),
@@ -147,3 +147,24 @@ def audit_workflow_event(employee_id: str, session_id: str, task_id: str, step_i
             (employee_id, action, "task_step" if step_id else "task", step_id or task_id,
              f"session_id={session_id}; task_id={task_id}; step_id={step_id or ''}; {details}"),
         )
+
+
+def update_workflow_status(employee_id: str, session_id: str, task_id: str, step_id: str | None,
+                           task_status: str, step_status: str | None, error: str,
+                           action: str, audit_event: bool = True) -> None:
+    with database_connection() as connection:
+        if step_id is not None and step_status is not None:
+            connection.execute(
+                "UPDATE task_steps SET status=?, error=? WHERE employee_id=? AND session_id=? AND task_id=? AND step_id=?",
+                (step_status, error, employee_id, session_id, task_id, step_id),
+            )
+        connection.execute(
+            "UPDATE task_runs SET status=?, error=? WHERE employee_id=? AND session_id=? AND task_id=?",
+            (task_status, error, employee_id, session_id, task_id),
+        )
+        if audit_event:
+            connection.execute(
+                "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES (?, ?, ?, ?, ?)",
+                (employee_id, action, "task_step" if step_id else "task", step_id or task_id,
+                 f"session_id={session_id}; task_id={task_id}; step_id={step_id or ''}; {error}"),
+            )
