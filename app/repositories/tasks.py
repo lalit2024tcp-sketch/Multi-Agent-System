@@ -4,12 +4,13 @@ from app.database.connection import database_connection
 from app.schemas.task_plan import TaskPlan
 
 
-def save_task_plan(employee_id: str, session_id: str, plan: TaskPlan) -> None:
+def save_task_plan(employee_id: str, session_id: str, plan: TaskPlan, original_request: str) -> None:
     with database_connection() as connection:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS task_runs (
                 employee_id TEXT NOT NULL, session_id TEXT NOT NULL, task_id TEXT NOT NULL,
-                description TEXT NOT NULL, plan_json TEXT NOT NULL, status TEXT NOT NULL,
+                description TEXT NOT NULL, plan_json TEXT NOT NULL, original_request TEXT,
+                status TEXT NOT NULL,
                 error TEXT, PRIMARY KEY (employee_id, session_id, task_id)
             )"""
         )
@@ -23,9 +24,14 @@ def save_task_plan(employee_id: str, session_id: str, plan: TaskPlan) -> None:
                     REFERENCES task_runs (employee_id, session_id, task_id)
             )"""
         )
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(task_runs)")}
+        if "original_request" not in columns:
+            connection.execute("ALTER TABLE task_runs ADD COLUMN original_request TEXT")
         connection.execute(
-            "INSERT INTO task_runs VALUES (?, ?, ?, ?, ?, 'pending', NULL)",
-            (employee_id, session_id, plan.task_id, plan.description, plan.model_dump_json()),
+            """INSERT INTO task_runs
+               (employee_id, session_id, task_id, description, plan_json, original_request, status, error)
+               VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL)""",
+            (employee_id, session_id, plan.task_id, plan.description, plan.model_dump_json(), original_request),
         )
         connection.executemany(
             "INSERT INTO task_steps VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)",
@@ -45,7 +51,7 @@ def get_task_state(employee_id: str, session_id: str, task_id: str) -> dict | No
         if exists is None:
             return None
         task = connection.execute(
-            "SELECT plan_json, status, error FROM task_runs WHERE employee_id = ? AND session_id = ? AND task_id = ?",
+            "SELECT plan_json, original_request, status, error FROM task_runs WHERE employee_id = ? AND session_id = ? AND task_id = ?",
             (employee_id, session_id, task_id),
         ).fetchone()
         if task is None:
@@ -56,6 +62,7 @@ def get_task_state(employee_id: str, session_id: str, task_id: str) -> dict | No
         ).fetchall()
     return {
         "plan": TaskPlan.model_validate_json(task["plan_json"]),
+        "original_request": task["original_request"],
         "status": task["status"],
         "error": task["error"],
         "steps": {row["step_id"]: dict(row) for row in steps},

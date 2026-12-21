@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import logging
+from uuid import uuid4
 
 from google.adk.agents import Agent
 from google.adk.runners import Runner
@@ -101,14 +102,17 @@ async def _create_task_plan(
     request: str, intent: StructuredIntent, agents: list[Agent], conversation_context: str
 ) -> TaskPlan:
     """Ask the LLM to form executable steps using only routed specialists."""
+    task_id = f"task-{uuid4().hex}"
+    step_ids = [f"step-{uuid4().hex}" for _ in range(16)]
     response = await genai.Client().aio.models.generate_content(
         model=get_settings().intent_model,
         contents=(
             "Create a concise task plan for this request using the structured intent and only the listed "
-            "agents. Return a task ID, task description, and execution steps with unique step IDs, "
-            "descriptions, assigned agent names, and expected outputs. Do not add agents or execute work.\n"
+            "agents. Use step IDs only from the supplied IDs. Populate depends_on with prerequisite step "
+            "IDs; independent steps must have an empty depends_on list. Do not add agents or execute work.\n"
             f"Conversation context: {conversation_context or 'No prior conversation.'}\n"
             f"Request: {request}\nIntent: {intent.model_dump_json()}\n"
+            f"Task ID: {task_id}\nAvailable step IDs: {', '.join(step_ids)}\n"
             f"Available agents: {', '.join(agent.name for agent in agents)}"
         ),
         config=types.GenerateContentConfig(
@@ -117,10 +121,14 @@ async def _create_task_plan(
         ),
     )
     if response.parsed is not None:
-        return TaskPlan.model_validate(response.parsed)
-    if response.text:
-        return TaskPlan.model_validate_json(response.text)
-    raise ValueError("Planner returned no structured task plan")
+        plan = TaskPlan.model_validate(response.parsed)
+    elif response.text:
+        plan = TaskPlan.model_validate_json(response.text)
+    else:
+        raise ValueError("Planner returned no structured task plan")
+    if any(step.step_id not in step_ids for step in plan.steps):
+        raise ValueError("Planner returned a step ID that was not assigned by the Supervisor")
+    return plan.model_copy(update={"task_id": task_id})
 
 
 async def _invoke_specialist(
@@ -158,6 +166,7 @@ async def handle_request(
     history = _conversation_context.setdefault(context_key, [])
     conversation_context = "\n".join(history)
     resumed_steps: dict = {}
+    original_request = request
     if resume_task_id:
         try:
             state = get_task_state(identity.employee_id, session_id, resume_task_id)
@@ -168,8 +177,22 @@ async def handle_request(
             if state["status"] == "failed":
                 return OrchestrationResult(False, message="Failed task cannot be resumed.", task_plan=state["plan"])
             plan = state["plan"]
+            original_request = state["original_request"] or request
             resumed_steps = state["steps"]
-            available = {agent.name: agent for agent in create_specialist_agents() .values()}
+            if any(step_state.get("status") == "running" for step_state in resumed_steps.values()):
+                return OrchestrationResult(
+                    False,
+                    message="A step was interrupted while running and cannot be resumed safely without review.",
+                    task_plan=plan,
+                )
+            persisted_context = [f"Original request: {original_request}", f"Task plan: {plan.description}"]
+            persisted_context.extend(
+                f"Completed step {step_id}: {step_state['output']}"
+                for step_id, step_state in resumed_steps.items()
+                if step_state.get("status") == "completed"
+            )
+            conversation_context = "\n".join([conversation_context, *persisted_context]).strip()
+            available = {agent.name: agent for agent in create_specialist_agents().values()}
             if any(step.assigned_agent not in available for step in plan.steps):
                 return OrchestrationResult(False, message="Task references an unavailable specialist.", task_plan=plan)
             update_task_status(identity.employee_id, session_id, plan.task_id, "running")
@@ -210,7 +233,7 @@ async def handle_request(
             invalid_agents = sorted({step.assigned_agent for step in plan.steps} - set(available))
             if invalid_agents:
                 return OrchestrationResult(False, message="Task plan assigned a step to an unavailable specialist.", task_plan=plan)
-            save_task_plan(identity.employee_id, session_id, plan)
+            save_task_plan(identity.employee_id, session_id, plan, request)
             update_task_status(identity.employee_id, session_id, plan.task_id, "running")
         except ValueError:
             logger.exception("Generated task plan was invalid")
@@ -247,7 +270,7 @@ async def handle_request(
             results.append(SpecialistResult(agent.name, False, message="Specialist execution failed."))
             break
 
-    history.extend((f"User: {request}", "Task results: " + "\n".join(
+    history.extend((f"User: {original_request}", "Task results: " + "\n".join(
         f"{result.agent}: {result.response or result.message}" for result in results
     )))
     successful = [result for result in results if result.success]
@@ -264,7 +287,7 @@ async def handle_request(
 
     prompt = "Synthesize these specialist responses into a concise answer to the user's request. " \
         "Use only their results and do not add unsupported claims.\n\n" \
-        f"Request: {request}\n\n" + "\n\n".join(
+        f"Request: {original_request}\n\n" + "\n\n".join(
             f"{result.agent}: {result.response}" for result in successful
         )
     try:
