@@ -18,7 +18,7 @@ from app.schemas.intent import IntentDomain, StructuredIntent
 from app.schemas.identity import EmployeeIdentity
 from app.schemas.task_plan import TaskPlan
 from app.services.intent_analyzer import IntentAnalyzer
-from app.services.tool_authorization import ToolAuthorizationDenied, UntrustedIdentityArgument, trusted_identity_scope
+from app.services.tool_authorization import ToolAuthorizationDenied, ToolAuthorizationFailure, UntrustedIdentityArgument, trusted_identity_scope
 from app.tools.approval import workflow_approval_request
 
 logger = logging.getLogger(__name__)
@@ -276,13 +276,27 @@ async def handle_request(
         if not set(step.depends_on).issubset(completed_steps):
             return OrchestrationResult(False, message="Task prerequisites were not completed.", agent_results=results, task_plan=plan)
         if step.requires_approval:
-            with trusted_identity_scope(identity.employee_id):
-                approval = workflow_approval_request(step.expense_id, session_id, plan.task_id, step.step_id)
+            try:
+                with trusted_identity_scope(identity.employee_id):
+                    approval = workflow_approval_request(step.expense_id, session_id, plan.task_id, step.step_id)
+            except (ToolAuthorizationDenied, ToolAuthorizationFailure):
+                update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                       "failed", "failed", "Approval authorization failed.",
+                                       "workflow_approval_authorization_failed")
+                return OrchestrationResult(False, message="Expense approval authorization failed.", agent_results=results, task_plan=plan)
+            except Exception:
+                logger.exception("Workflow approval request failed")
+                update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                       "failed", "failed", "Approval request execution failed.",
+                                       "workflow_approval_request_failed")
+                return OrchestrationResult(False, message="Expense approval request failed.", agent_results=results, task_plan=plan)
             data = approval.data if approval.status.value == "success" else None
             if not data:
+                failure = approval.error
+                detail = f"{failure.code.value}: {failure.message}" if failure else "Approval request returned no result."
                 update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
-                                       "failed", "failed", "Approval request failed.", "workflow_approval_request_failed")
-                return OrchestrationResult(False, message="Expense approval request failed.", agent_results=results, task_plan=plan)
+                                       "failed", "failed", detail, "workflow_approval_request_failed")
+                return OrchestrationResult(False, message=f"Expense approval request failed: {detail}", agent_results=results, task_plan=plan)
             if data.get("status") == "Pending":
                 update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
                                        "BLOCKED", "BLOCKED", "Expense approval is pending.",
@@ -296,7 +310,7 @@ async def handle_request(
                 return OrchestrationResult(False, message="Expense approval was rejected; task step was not executed.", agent_results=results, task_plan=plan)
             if data.get("status") != "Approved" or data.get("expense_status") != "Approved":
                 update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
-                                       "failed", None, f"Approved expense state invalid; approval_id={data.get('approval_id')}",
+                                       "failed", "failed", f"Approved expense state invalid; approval_id={data.get('approval_id')}",
                                        "workflow_failed_approval_state")
                 return OrchestrationResult(False, message="Approved expense state could not be verified.", agent_results=results, task_plan=plan)
         agent = available[step.assigned_agent]
@@ -341,15 +355,14 @@ async def handle_request(
     successful = [result for result in results if result.success]
     failed = [result for result in results if not result.success]
     if not successful:
-            update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "No specialist completed the request.")
             details = "; ".join(f"{result.agent}: {result.message}" for result in failed)
-            audit_workflow_event(identity.employee_id, session_id, plan.task_id, None,
-                                 "workflow_failed", details or "No specialist completed the request")
+            update_workflow_status(identity.employee_id, session_id, plan.task_id, None, "failed", None,
+                                   details or "No specialist completed the request", "workflow_failed")
             return OrchestrationResult(False, message=f"No specialist completed the request. Failures: {details}", agent_results=results, task_plan=plan)
     if failed:
-        update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "One or more specialist steps failed.")
-        audit_workflow_event(identity.employee_id, session_id, plan.task_id, None,
-                             "workflow_partial_failure", f"failed_steps={len(failed)}; successful_steps={len(successful)}")
+        update_workflow_status(identity.employee_id, session_id, plan.task_id, None, "failed", None,
+                               f"failed_steps={len(failed)}; successful_steps={len(successful)}",
+                               "workflow_partial_failure")
         summary = "Partial failure: some requested work could not be completed. Successful results and failures follow.\n" + "\n".join(
             [*(f"{result.agent} succeeded: {result.response}" for result in successful),
              *(f"{result.agent} failed: {result.message}" for result in failed)]
