@@ -11,6 +11,16 @@ class TaskPlanStep(BaseModel):
     assigned_agent: str = Field(min_length=1)
     expected_output: str = Field(min_length=1)
     depends_on: list[str] = Field(default_factory=list)
+    requires_approval: bool = False
+    expense_id: str | None = None
+
+    @model_validator(mode="after")
+    def validate_approval_expense(self) -> "TaskPlanStep":
+        if self.requires_approval and (not self.expense_id or not self.expense_id.strip()):
+            raise ValueError("Approval-dependent steps require an expense ID")
+        if not self.requires_approval and self.expense_id is not None:
+            raise ValueError("Expense ID is only valid for approval-dependent steps")
+        return self
 
 
 class TaskPlan(BaseModel):

@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import StringConstraints, field_validator
+from pydantic import Field, StringConstraints, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     environment: Literal["development", "testing", "production"] = "development"
     database_url: NonEmptyString = "sqlite:///database/app.db"
     intent_model: NonEmptyString = "gemini-3.8-flash"
+    max_step_retries: int = Field(default=2, ge=0, le=2)
+    retry_backoff_seconds: float = Field(default=0.5, ge=0, le=5)
 
     @field_validator("database_url")
     @classmethod

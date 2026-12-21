@@ -38,5 +38,6 @@ class StructuredIntent(BaseModel):
     requires_clarification: bool
     confidence: float = Field(ge=0, le=1)
     entities: list[IntentEntity] = Field(default_factory=list)
+    expense_id: str | None = None
     potential_sensitive_actions: list[str] = Field(default_factory=list)
     classification_summary: str = Field(min_length=1)

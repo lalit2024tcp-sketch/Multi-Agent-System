@@ -1,6 +1,7 @@
 """Google ADK Supervisor agent foundation."""
 
 from dataclasses import dataclass
+import asyncio
 import logging
 from uuid import uuid4
 
@@ -12,12 +13,13 @@ from google.genai import types
 
 from app.agents.registry import create_specialist_agents
 from app.core.config import get_settings
-from app.repositories.tasks import get_task_state, save_task_plan, update_step_status, update_task_status
+from app.repositories.tasks import audit_workflow_event, get_task_state, increment_step_retry, save_task_plan, update_step_status, update_task_status
 from app.schemas.intent import IntentDomain, StructuredIntent
 from app.schemas.identity import EmployeeIdentity
 from app.schemas.task_plan import TaskPlan
 from app.services.intent_analyzer import IntentAnalyzer
-from app.services.tool_authorization import trusted_identity_scope
+from app.services.tool_authorization import ToolAuthorizationDenied, UntrustedIdentityArgument, trusted_identity_scope
+from app.tools.approval import workflow_approval_request
 
 logger = logging.getLogger(__name__)
 _session_service = InMemorySessionService()
@@ -109,7 +111,12 @@ async def _create_task_plan(
         contents=(
             "Create a concise task plan for this request using the structured intent and only the listed "
             "agents. Use step IDs only from the supplied IDs. Populate depends_on with prerequisite step "
-            "IDs; independent steps must have an empty depends_on list. Do not add agents or execute work.\n"
+            "IDs; independent steps must have an empty depends_on list. Do not add agents or execute work. "
+            "For an expense workflow step that requests or requires human approval under the user's request "
+            "or an explicitly retrieved policy, set requires_approval=true. Set expense_id to the structured "
+            "intent expense_id supplied below for that step. Do not infer an expense ID from descriptions, "
+            "and do not invent approval thresholds or additional approval rules. For all other steps, set "
+            "requires_approval=false and expense_id=null.\n"
             f"Conversation context: {conversation_context or 'No prior conversation.'}\n"
             f"Request: {request}\nIntent: {intent.model_dump_json()}\n"
             f"Task ID: {task_id}\nAvailable step IDs: {', '.join(step_ids)}\n"
@@ -128,6 +135,14 @@ async def _create_task_plan(
         raise ValueError("Planner returned no structured task plan")
     if any(step.step_id not in step_ids for step in plan.steps):
         raise ValueError("Planner returned a step ID that was not assigned by the Supervisor")
+    plan = TaskPlan.model_validate({
+        **plan.model_dump(),
+        "steps": [
+            {**step.model_dump(), "expense_id": intent.expense_id}
+            if step.requires_approval else step.model_dump()
+            for step in plan.steps
+        ],
+    })
     return plan.model_copy(update={"task_id": task_id})
 
 
@@ -235,11 +250,18 @@ async def handle_request(
     if not resume_task_id:
         try:
             plan = await _create_task_plan(request, intent, routing.agents, conversation_context)
+            if any(step.requires_approval for step in plan.steps) and not intent.expense_id:
+                return OrchestrationResult(False, message="Please provide the expense ID requiring approval.", task_plan=plan)
             available = {agent.name: agent for agent in routing.agents}
             invalid_agents = sorted({step.assigned_agent for step in plan.steps} - set(available))
             if invalid_agents:
                 return OrchestrationResult(False, message="Task plan assigned a step to an unavailable specialist.", task_plan=plan)
             save_task_plan(identity.employee_id, session_id, plan, request)
+            for step in plan.steps:
+                if step.requires_approval:
+                    approval = workflow_approval_request(step.expense_id, session_id, plan.task_id, step.step_id)
+                    if approval.status.value != "success":
+                        return OrchestrationResult(False, message="Expense approval request could not be created.", task_plan=plan)
             update_task_status(identity.employee_id, session_id, plan.task_id, "running")
         except ValueError:
             logger.exception("Generated task plan was invalid")
@@ -258,6 +280,28 @@ async def handle_request(
             continue
         if not set(step.depends_on).issubset(completed_steps):
             return OrchestrationResult(False, message="Task prerequisites were not completed.", agent_results=results, task_plan=plan)
+        if step.requires_approval:
+            with trusted_identity_scope(identity.employee_id):
+                approval = workflow_approval_request(step.expense_id, session_id, plan.task_id, step.step_id)
+            data = approval.data if approval.status.value == "success" else None
+            if not data or data.get("status") == "Pending":
+                update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "BLOCKED")
+                update_task_status(identity.employee_id, session_id, plan.task_id, "BLOCKED", "Expense approval is pending.")
+                if resumed_steps.get(step.step_id, {}).get("status") != "BLOCKED":
+                    audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                         "workflow_blocked_for_approval", "Approval is pending")
+                return OrchestrationResult(False, message="Task is blocked pending expense approval.", agent_results=results, task_plan=plan)
+            if data.get("status") == "Rejected":
+                update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "failed", error="Expense approval was rejected.")
+                update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Expense approval was rejected.")
+                audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                     "workflow_failed_approval_rejected", f"approval_id={data.get('approval_id')}")
+                return OrchestrationResult(False, message="Expense approval was rejected; task step was not executed.", agent_results=results, task_plan=plan)
+            if data.get("status") != "Approved" or data.get("expense_status") != "Approved":
+                update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Approved expense state could not be verified.")
+                audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                     "workflow_failed_approval_state", f"approval_id={data.get('approval_id')}")
+                return OrchestrationResult(False, message="Approved expense state could not be verified.", agent_results=results, task_plan=plan)
         agent = available[step.assigned_agent]
         try:
             update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "running")
@@ -266,13 +310,32 @@ async def handle_request(
                 f"Task: {plan.description}\nStep: {step.description}\n"
                 f"Expected output: {step.expected_output}"
             )
-            text = await _invoke_specialist(agent, task, settings.app_name, identity, session_id)
+            max_retries = settings.max_step_retries
+            retries = 0
+            while True:
+                try:
+                    text = await _invoke_specialist(agent, task, settings.app_name, identity, session_id)
+                    break
+                except (ToolAuthorizationDenied, UntrustedIdentityArgument, ValueError):
+                    raise
+                except Exception as exc:
+                    # Whole-agent failures may follow a successful tool side effect.
+                    # Retry only explicit transient errors that declare repeat safety.
+                    if not (getattr(exc, "transient", False) and getattr(exc, "safe_to_retry", False)):
+                        raise
+                    if retries >= max_retries:
+                        raise
+                    increment_step_retry(identity.employee_id, session_id, plan.task_id, step.step_id)
+                    retries += 1
+                    await asyncio.sleep(min(settings.retry_backoff_seconds * (2 ** (retries - 1)), 10))
             update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "completed", output=text)
             results.append(SpecialistResult(agent.name, True, response=text))
             completed_steps.add(step.step_id)
         except Exception:
             logger.exception("Specialist execution failed: %s", agent.name)
             update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "failed", error="Specialist execution failed.")
+            audit_workflow_event(identity.employee_id, session_id, plan.task_id, step.step_id,
+                                 "workflow_step_failed", "Specialist execution failed")
             results.append(SpecialistResult(agent.name, False, message="Specialist execution failed."))
             break
 
@@ -283,11 +346,17 @@ async def handle_request(
     failed = [result for result in results if not result.success]
     if not successful:
             update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "No specialist completed the request.")
-            return OrchestrationResult(False, message="No specialist completed the request.", agent_results=results, task_plan=plan)
+            details = "; ".join(f"{result.agent}: {result.message}" for result in failed)
+            audit_workflow_event(identity.employee_id, session_id, plan.task_id, None,
+                                 "workflow_failed", details or "No specialist completed the request")
+            return OrchestrationResult(False, message=f"No specialist completed the request. Failures: {details}", agent_results=results, task_plan=plan)
     if failed:
         update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "One or more specialist steps failed.")
-        summary = "Some requested work could not be completed. Completed specialist results follow.\n" + "\n".join(
-            f"{result.agent}: {result.response}" for result in successful
+        audit_workflow_event(identity.employee_id, session_id, plan.task_id, None,
+                             "workflow_partial_failure", f"failed_steps={len(failed)}; successful_steps={len(successful)}")
+        summary = "Partial failure: some requested work could not be completed. Successful results and failures follow.\n" + "\n".join(
+            [*(f"{result.agent} succeeded: {result.response}" for result in successful),
+             *(f"{result.agent} failed: {result.message}" for result in failed)]
         )
         return OrchestrationResult(False, response=summary, message="Partial failure.", agent_results=results, task_plan=plan)
 
@@ -312,6 +381,8 @@ async def handle_request(
     except Exception:
         logger.exception("Response synthesis failed")
         update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Response synthesis failed.")
+        audit_workflow_event(identity.employee_id, session_id, plan.task_id, None,
+                             "workflow_failed_synthesis", "Response synthesis failed")
         return OrchestrationResult(False, message="Response synthesis failed.", agent_results=results, task_plan=plan)
 
 

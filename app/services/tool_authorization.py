@@ -22,6 +22,7 @@ from app.schemas.authorization import (
 )
 from app.schemas.identity import EmployeeIdentity
 from app.services.authorization import authorize
+from app.database.connection import database_connection
 from app.services.identity_resolution import resolve_simulated_identity
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -181,6 +182,11 @@ def _authorize_tool(
     except Exception as exc:
         raise ToolAuthorizationFailure("Tool authorization could not be completed") from exc
     if not decision.allowed:
+        with database_connection() as connection:
+            connection.execute(
+                "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES (?, 'authorization_denied', ?, ?, ?)",
+                (identity.employee_id, resource.value, resource_id or "", f"operation={operation.value}; reason={decision.reason_code.value}"),
+            )
         raise ToolAuthorizationDenied(decision)
     return identity, decision, resource_id
 
