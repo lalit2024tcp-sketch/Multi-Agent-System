@@ -226,9 +226,19 @@ def authorized_tool(
                     annotation = parameter.annotation
                     if annotation is Parameter.empty:
                         continue
-                    values[name] = TypeAdapter(annotation).validate_python(values[name])
+                    value = values[name]
+                    if isinstance(value, BaseModel):
+                        # Dump stored fields and validate anew so mutated and
+                        # model_construct() instances cannot bypass validation.
+                        model_type = type(value)
+                        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+                            model_type = annotation
+                        value = model_type.model_validate(value.model_dump(mode="python"), strict=True)
+                    else:
+                        value = TypeAdapter(annotation).validate_python(value, strict=True)
+                    values[name] = value
                 return values
-            except (TypeError, ValidationError) as exc:
+            except Exception as exc:
                 raise UntrustedIdentityArgument("Tool arguments are invalid") from exc
 
         if iscoroutinefunction(function):
@@ -236,8 +246,8 @@ def authorized_tool(
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 bound = get_bound(args, kwargs)
                 identity, decision, resource_id = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
-                bound[_AUTHORIZATION_CONTEXT_ARGUMENT] = _immutable_context(identity, decision, resource_id) if context_parameter is not None else None
-                bound.pop(_AUTHORIZATION_CONTEXT_ARGUMENT, None) if context_parameter is None else None
+                if context_parameter is not None:
+                    bound[_AUTHORIZATION_CONTEXT_ARGUMENT] = _immutable_context(identity, decision, resource_id)
                 call_bound = function_signature.bind(*args, **kwargs)
                 call_bound.apply_defaults()
                 call_bound.arguments.update({k: v for k, v in bound.items() if k != _AUTHORIZATION_CONTEXT_ARGUMENT})

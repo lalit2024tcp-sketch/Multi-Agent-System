@@ -99,9 +99,8 @@ def _result(success: bool, *, response: str | None = None, message: str | None =
             agent_results=None, task_plan=None, status: str | None = None) -> OrchestrationResult:
     text = response or message or "Request could not be completed."
     safe_status = status or ("completed" if success else "partial_failure" if response else "failed")
-    validated = OutputResponse.model_validate({"text": text, "status": safe_status})
-    return OrchestrationResult(success, response=validated.text if response is not None else None,
-                               message=validated.text if message is not None else None,
+    return OrchestrationResult(success, response=text if response is not None else None,
+                               message=text if message is not None else None,
                                agent_results=agent_results, task_plan=task_plan)
 
 
@@ -416,7 +415,6 @@ async def handle_request(
              *(f"{result.agent} failed: {result.message}" for result in failed)]
         )
         summary = _filter_sensitive_output(summary)
-        OutputResponse(text=summary, status="partial_failure")
         return _result(False, response=summary, message="Partial failure: some steps failed.", agent_results=results, task_plan=plan, status="partial_failure")
 
     prompt = "Synthesize these specialist responses into a concise answer to the user's request. " \
