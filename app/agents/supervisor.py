@@ -442,7 +442,7 @@ async def handle_request(
             answer = "Here are the results provided by the specialists:\n" + evidence
         update_task_status(identity.employee_id, session_id, plan.task_id, "completed")
         history.append(f"Assistant: {answer}")
-        return _result(True, response=answer, agent_results=results, task_plan=plan, status="completed")
+        return _result(True, response=answer, agent_results=results, task_plan=plan)
     except Exception:
         logger.exception("Response synthesis failed")
         update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Response synthesis failed.")

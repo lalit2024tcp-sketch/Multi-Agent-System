@@ -142,6 +142,29 @@ def _reject_identity_arguments(values: dict[str, Any]) -> None:
         raise UntrustedIdentityArgument("Identity attributes must come from backend context")
 
 
+def _validation_data(value: Any) -> Any:
+    """Copy supported containers and raw stored model fields without serializers."""
+    if isinstance(value, BaseModel):
+        try:
+            fields = object.__getattribute__(value, "__dict__")
+            extras = object.__getattribute__(value, "__pydantic_extra__")
+        except (AttributeError, TypeError) as exc:
+            raise ValueError("Pydantic argument cannot be inspected safely") from exc
+        if not isinstance(fields, dict) or (extras is not None and not isinstance(extras, dict)):
+            raise ValueError("Pydantic argument cannot be inspected safely")
+        data = {key: _validation_data(item) for key, item in fields.items()}
+        if extras:
+            data.update({key: _validation_data(item) for key, item in extras.items()})
+        return data
+    if isinstance(value, dict):
+        return {key: _validation_data(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_validation_data(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_validation_data(item) for item in value)
+    return value
+
+
 def _authorize_tool(
     resource: ResourceType,
     operation: Operation,
@@ -231,18 +254,9 @@ def authorized_tool(
                     annotation = parameter.annotation
                     if annotation is Parameter.empty:
                         continue
-                    value = values[name]
-                    if isinstance(value, BaseModel):
-                        # Rebuild raw stored data without serializers, then validate
-                        # against the declared annotation (including unions).
-                        raw = dict(object.__getattribute__(value, "__dict__"))
-                        extras = object.__getattribute__(value, "__pydantic_extra__")
-                        if extras:
-                            raw.update(extras)
-                        value = TypeAdapter(annotation).validate_python(raw, strict=True)
-                    else:
-                        value = TypeAdapter(annotation).validate_python(value, strict=True)
-                    values[name] = value
+                    values[name] = TypeAdapter(annotation).validate_python(
+                        _validation_data(values[name]), strict=True
+                    )
                 return values
             except Exception as exc:
                 raise UntrustedIdentityArgument("Tool arguments are invalid") from exc
