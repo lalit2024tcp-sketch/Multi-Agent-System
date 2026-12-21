@@ -220,6 +220,11 @@ def authorized_tool(
                 bound = function_signature.bind(*args, **kwargs)
                 bound.apply_defaults()
                 values = dict(bound.arguments)
+                # Inspect original objects before any serialization or reconstruction.
+                _reject_identity_arguments({
+                    name: value for name, value in values.items()
+                    if name != _AUTHORIZATION_CONTEXT_ARGUMENT
+                })
                 for name, parameter in function_signature.parameters.items():
                     if name == _AUTHORIZATION_CONTEXT_ARGUMENT or name not in values:
                         continue
@@ -228,12 +233,13 @@ def authorized_tool(
                         continue
                     value = values[name]
                     if isinstance(value, BaseModel):
-                        # Dump stored fields and validate anew so mutated and
-                        # model_construct() instances cannot bypass validation.
-                        model_type = type(value)
-                        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-                            model_type = annotation
-                        value = model_type.model_validate(value.model_dump(mode="python"), strict=True)
+                        # Rebuild raw stored data without serializers, then validate
+                        # against the declared annotation (including unions).
+                        raw = dict(object.__getattribute__(value, "__dict__"))
+                        extras = object.__getattribute__(value, "__pydantic_extra__")
+                        if extras:
+                            raw.update(extras)
+                        value = TypeAdapter(annotation).validate_python(raw, strict=True)
                     else:
                         value = TypeAdapter(annotation).validate_python(value, strict=True)
                     values[name] = value
