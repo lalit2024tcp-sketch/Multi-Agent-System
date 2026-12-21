@@ -177,7 +177,13 @@ async def handle_request(
             if state["status"] == "failed":
                 return OrchestrationResult(False, message="Failed task cannot be resumed.", task_plan=state["plan"])
             plan = state["plan"]
-            original_request = state["original_request"] or request
+            if not state["original_request"]:
+                return OrchestrationResult(
+                    False,
+                    message="The original request is unavailable, so this task cannot be resumed safely.",
+                    task_plan=plan,
+                )
+            original_request = state["original_request"]
             resumed_steps = state["steps"]
             if any(step_state.get("status") == "running" for step_state in resumed_steps.values()):
                 return OrchestrationResult(

@@ -50,6 +50,9 @@ def get_task_state(employee_id: str, session_id: str, task_id: str) -> dict | No
         ).fetchone()
         if exists is None:
             return None
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(task_runs)")}
+        if "original_request" not in columns:
+            connection.execute("ALTER TABLE task_runs ADD COLUMN original_request TEXT")
         task = connection.execute(
             "SELECT plan_json, original_request, status, error FROM task_runs WHERE employee_id = ? AND session_id = ? AND task_id = ?",
             (employee_id, session_id, task_id),
