@@ -14,7 +14,7 @@ import logging
 from inspect import Parameter, iscoroutinefunction, signature
 from typing import Any, Callable, Iterator, TypeVar
 
-from pydantic import ValidationError, BaseModel, TypeAdapter
+from pydantic import ValidationError, BaseModel, RootModel, TypeAdapter
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.schemas.authorization import (
@@ -142,8 +142,12 @@ def _reject_identity_arguments(values: dict[str, Any]) -> None:
         raise UntrustedIdentityArgument("Identity attributes must come from backend context")
 
 
-def _validation_data(value: Any) -> Any:
+def _validation_data(value: Any, annotation: Any = Any) -> Any:
     """Copy supported containers and raw stored model fields without serializers."""
+    origin = getattr(annotation, "__origin__", None)
+    args = getattr(annotation, "__args__", ())
+    if annotation is Any:
+        return value
     if isinstance(value, BaseModel):
         try:
             fields = object.__getattribute__(value, "__dict__")
@@ -152,16 +156,29 @@ def _validation_data(value: Any) -> Any:
             raise ValueError("Pydantic argument cannot be inspected safely") from exc
         if not isinstance(fields, dict) or (extras is not None and not isinstance(extras, dict)):
             raise ValueError("Pydantic argument cannot be inspected safely")
-        data = {key: _validation_data(item) for key, item in fields.items()}
+        if isinstance(value, RootModel):
+            root = object.__getattribute__(value, "root")
+            return _validation_data(root, args[0] if args else Any)
+        model_type = annotation if isinstance(annotation, type) and issubclass(annotation, BaseModel) else type(value)
+        declared_fields = getattr(model_type, "model_fields", {})
+        data = {}
+        for key, item in fields.items():
+            field = declared_fields.get(key)
+            output_key = field.alias or key if field else key
+            data[output_key] = _validation_data(item, field.annotation if field else Any)
         if extras:
-            data.update({key: _validation_data(item) for key, item in extras.items()})
+            data.update({key: _validation_data(item, Any) for key, item in extras.items()})
         return data
     if isinstance(value, dict):
-        return {key: _validation_data(item) for key, item in value.items()}
+        value_type = args[1] if len(args) > 1 else Any
+        return {key: _validation_data(item, value_type) for key, item in value.items()}
     if isinstance(value, list):
-        return [_validation_data(item) for item in value]
+        item_type = args[0] if args else Any
+        return [_validation_data(item, item_type) for item in value]
     if isinstance(value, tuple):
-        return tuple(_validation_data(item) for item in value)
+        if len(args) == 2 and args[1] is Ellipsis:
+            return tuple(_validation_data(item, args[0]) for item in value)
+        return tuple(_validation_data(item, args[index] if index < len(args) else Any) for index, item in enumerate(value))
     return value
 
 
@@ -255,7 +272,7 @@ def authorized_tool(
                     if annotation is Parameter.empty:
                         continue
                     values[name] = TypeAdapter(annotation).validate_python(
-                        _validation_data(values[name]), strict=True
+                        _validation_data(values[name], annotation), strict=True
                     )
                 return values
             except Exception as exc:
