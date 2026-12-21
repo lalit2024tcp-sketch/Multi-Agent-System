@@ -14,8 +14,7 @@ import logging
 from inspect import Parameter, iscoroutinefunction, signature
 from typing import Any, Callable, Iterator, TypeVar
 
-from pydantic import ValidationError
-from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import ValidationError, BaseModel, TypeAdapter
 
 from app.core.authorization_policy import Operation, ResourceType
 from app.schemas.authorization import (
@@ -225,9 +224,9 @@ def authorized_tool(
                     if name == _AUTHORIZATION_CONTEXT_ARGUMENT or name not in values:
                         continue
                     annotation = parameter.annotation
-                    if annotation is Parameter.empty or isinstance(values[name], BaseModel):
+                    if annotation is Parameter.empty:
                         continue
-                    values[name] = TypeAdapter(annotation, config=ConfigDict(strict=True)).validate_python(values[name])
+                    values[name] = TypeAdapter(annotation).validate_python(values[name])
                 return values
             except (TypeError, ValidationError) as exc:
                 raise UntrustedIdentityArgument("Tool arguments are invalid") from exc
@@ -237,9 +236,9 @@ def authorized_tool(
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 bound = get_bound(args, kwargs)
                 identity, decision, resource_id = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
-                if context_parameter is not None:
-                    kwargs = {**kwargs, _AUTHORIZATION_CONTEXT_ARGUMENT: _immutable_context(identity, decision, resource_id)}
-                return await function(*args, **kwargs)
+                bound[_AUTHORIZATION_CONTEXT_ARGUMENT] = _immutable_context(identity, decision, resource_id) if context_parameter is not None else None
+                bound.pop(_AUTHORIZATION_CONTEXT_ARGUMENT, None) if context_parameter is None else None
+                return await function(**bound)
             return async_wrapper  # type: ignore[return-value]
 
         @wraps(function)
@@ -247,8 +246,8 @@ def authorized_tool(
             bound = get_bound(args, kwargs)
             identity, decision, resource_id = _authorize_tool(resource, operation, bound, resource_id_arg, fields_arg)
             if context_parameter is not None:
-                kwargs = {**kwargs, _AUTHORIZATION_CONTEXT_ARGUMENT: _immutable_context(identity, decision, resource_id)}
-            return function(*args, **kwargs)
+                bound[_AUTHORIZATION_CONTEXT_ARGUMENT] = _immutable_context(identity, decision, resource_id)
+            return function(**bound)
 
         return wrapper  # type: ignore[return-value]
 

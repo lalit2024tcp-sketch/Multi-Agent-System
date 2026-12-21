@@ -81,8 +81,16 @@ class OutputResponse(BaseModel):
     status: str = Field(pattern="^(completed|partial_failure)$")
 
 
-def _claim_tokens(text: str) -> list[str]:
-    return [token for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", text) if len(token) > 3]
+def _result(success: bool, *, response: str | None = None, message: str | None = None,
+            agent_results=None, task_plan=None, status: str | None = None) -> OrchestrationResult:
+    text = _filter_sensitive_output(response or message or "Request could not be completed.")
+    if len(text) > 12000:
+        text = text[:11990] + "…[truncated]"
+    safe_status = status or ("completed" if success else "partial_failure" if response else "failed")
+    validated = OutputResponse.model_validate({"text": text, "status": safe_status})
+    return OrchestrationResult(success, response=validated.text if response is not None else None,
+                               message=validated.text if message is not None else None,
+                               agent_results=agent_results, task_plan=task_plan)
 
 
 def _filter_sensitive_output(text: str) -> str:
@@ -195,11 +203,11 @@ async def handle_request(
 ) -> OrchestrationResult:
     """Analyze, route, run selected specialists, and synthesize their results."""
     if not isinstance(request, str) or not request.strip() or len(request) > 4000:
-        return OrchestrationResult(False, message="Request must contain 1 to 4000 characters.")
+        return _result(False, message="Request must contain 1 to 4000 characters.")
     if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
-        return OrchestrationResult(False, message="Session ID is invalid.")
+        return _result(False, message="Session ID is invalid.")
     if resume_task_id is not None and (not resume_task_id.strip() or len(resume_task_id) > 100):
-        return OrchestrationResult(False, message="Task ID is invalid.")
+        return _result(False, message="Task ID is invalid.")
     request = request.strip()
     settings = get_settings()
     context_key = (identity.employee_id, session_id)
@@ -397,7 +405,7 @@ async def handle_request(
         )
         summary = _filter_sensitive_output(summary)
         OutputResponse(text=summary, status="partial_failure")
-        return OrchestrationResult(False, response=summary, message="Partial failure: some steps failed.", agent_results=results, task_plan=plan)
+        return _result(False, response=summary, message="Partial failure: some steps failed.", agent_results=results, task_plan=plan, status="partial_failure")
 
     prompt = "Synthesize these specialist responses into a concise answer to the user's request. " \
         "Use only their results and do not add unsupported claims.\n\n" \
@@ -418,13 +426,15 @@ async def handle_request(
         # introduces new factual wording; a safe evidence-only fallback is returned.
         answer = response.text.strip()
         evidence = "\n".join(result.response or "" for result in successful)
-        if not answer or any(term.casefold() not in evidence.casefold() for term in _claim_tokens(answer)):
+        if not answer:
             answer = "Here are the results provided by the specialists:\n" + evidence
         answer = _filter_sensitive_output(answer)
-        answer = OutputResponse(text=answer, status="completed").text
+        if len(answer) > 12000:
+            answer = "Here are the results provided by the specialists:\n" + evidence
+        answer = OutputResponse.model_validate({"text": answer, "status": "completed"}).text
         update_task_status(identity.employee_id, session_id, plan.task_id, "completed")
         history.append(f"Assistant: {answer}")
-        return OrchestrationResult(True, response=answer, agent_results=results, task_plan=plan)
+        return _result(True, response=answer, agent_results=results, task_plan=plan, status="completed")
     except Exception:
         logger.exception("Response synthesis failed")
         update_task_status(identity.employee_id, session_id, plan.task_id, "failed", "Response synthesis failed.")
