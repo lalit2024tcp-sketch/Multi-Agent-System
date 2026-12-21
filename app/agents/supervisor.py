@@ -1,7 +1,9 @@
 """Google ADK Supervisor agent foundation."""
 
 from dataclasses import dataclass
+import logging
 
+from google.adk.agents import Agent
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google import genai
@@ -13,6 +15,8 @@ from app.schemas.intent import IntentDomain, StructuredIntent
 from app.schemas.identity import EmployeeIdentity
 from app.services.intent_analyzer import IntentAnalyzer
 from app.services.tool_authorization import trusted_identity_scope
+
+logger = logging.getLogger(__name__)
 
 
 SPECIALIST_BY_DOMAIN = {
@@ -36,7 +40,7 @@ SPECIALIST_BY_INTENT = {
 class RoutingOutcome:
     """Supervisor routing result without specialist execution."""
 
-    def __init__(self, agents: list | None = None, clarification_required: bool = False, message: str | None = None):
+    def __init__(self, agents: list[Agent] | None = None, clarification_required: bool = False, message: str | None = None):
         self.agents = agents or []
         self.clarification_required = clarification_required
         self.message = message
@@ -60,20 +64,20 @@ class OrchestrationResult:
     agent_results: list[SpecialistResult] | None = None
 
 
-def route_intent(intent: StructuredIntent, specialists: dict[str, object]) -> RoutingOutcome:
+def route_intent(intent: StructuredIntent, specialists: dict[str, Agent]) -> RoutingOutcome:
     """Select registered specialists from classified domains and known intents."""
     if intent.requires_clarification:
         return RoutingOutcome(clarification_required=True, message="Clarification is required before routing.")
 
-    selected: list[str] = []
-    for domain in intent.domains:
-        key = SPECIALIST_BY_DOMAIN.get(domain)
-        if key and key not in selected:
-            selected.append(key)
-    for label in [intent.primary_intent, *intent.secondary_intents]:
-        key = SPECIALIST_BY_INTENT.get(label.strip().lower())
-        if key and key not in selected:
-            selected.append(key)
+    domain_agents = {SPECIALIST_BY_DOMAIN[domain] for domain in intent.domains if domain in SPECIALIST_BY_DOMAIN}
+    intent_agents = {
+        SPECIALIST_BY_INTENT[label.strip().lower()]
+        for label in [intent.primary_intent, *intent.secondary_intents]
+        if label.strip().lower() in SPECIALIST_BY_INTENT
+    }
+    if domain_agents and intent_agents and not intent_agents.issubset(domain_agents):
+        return RoutingOutcome(message="Intent classification is inconsistent; please clarify your request.")
+    selected = sorted(domain_agents or intent_agents)
 
     if not selected:
         return RoutingOutcome(message="No specialist is registered for this intent.")
@@ -88,7 +92,7 @@ def route_request(intent: StructuredIntent) -> RoutingOutcome:
     return route_intent(intent, create_specialist_agents())
 
 
-async def _invoke_specialist(agent, task: str, app_name: str, identity: EmployeeIdentity) -> str:
+async def _invoke_specialist(agent: Agent, task: str, app_name: str, identity: EmployeeIdentity) -> str:
     sessions = InMemorySessionService()
     session = await sessions.create_session(app_name=app_name, user_id="requester")
     runner = Runner(agent=agent, app_name=app_name, session_service=sessions)
@@ -113,6 +117,7 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
         intent = await IntentAnalyzer().analyze(request)
         routing = route_request(intent)
     except Exception:
+        logger.exception("Intent analysis or routing failed")
         return OrchestrationResult(False, message="Intent analysis or routing failed.")
 
     if routing.clarification_required:
@@ -120,10 +125,13 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
             response = await genai.Client().aio.models.generate_content(
                 model=settings.intent_model,
                 contents=("Ask one concise, specific clarification question needed to classify this request. "
-                          "Do not answer or execute it. Request: " + request),
+                          "Use the intent summary as context, but do not invent missing details. "
+                          "Do not answer or execute it. Request: " + request + "\n"
+                          "Clarification reason: " + intent.classification_summary),
             )
             question = response.text
         except Exception:
+            logger.exception("Clarification generation failed")
             question = None
         return OrchestrationResult(False, message=question or "Could you clarify what you would like help with?")
     if routing.message:
@@ -135,6 +143,7 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
             result = SpecialistResult(agent.name, True, response=response)
             return OrchestrationResult(True, response=response, agent_results=[result])
         except Exception:
+            logger.exception("Single specialist execution failed: %s", agent.name)
             result = SpecialistResult(agent.name, False, message="Specialist execution failed.")
             return OrchestrationResult(False, message="Specialist execution failed.", agent_results=[result])
     results = []
@@ -148,6 +157,7 @@ async def handle_request(request: str, identity: EmployeeIdentity) -> Orchestrat
             text = await _invoke_specialist(agent, task, settings.app_name, identity)
             results.append(SpecialistResult(agent.name, True, response=text))
         except Exception:
+            logger.exception("Specialist execution failed: %s", agent.name)
             results.append(SpecialistResult(agent.name, False, message="Specialist execution failed."))
 
     successful = [result for result in results if result.success]

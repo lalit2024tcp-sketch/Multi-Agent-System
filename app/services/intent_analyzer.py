@@ -1,10 +1,14 @@
 """LLM-only structured intent classification."""
 
+import logging
+
 from google import genai
 from google.genai import types
 
 from app.core.config import get_settings
 from app.schemas.intent import StructuredIntent
+
+logger = logging.getLogger(__name__)
 
 
 class IntentAnalyzer:
@@ -19,7 +23,8 @@ class IntentAnalyzer:
         if not request.strip():
             raise ValueError("request must not be empty")
 
-        response = await self._client.aio.models.generate_content(
+        try:
+            response = await self._client.aio.models.generate_content(
             model=self._model,
             contents=(
                 "Classify this request for an enterprise assistant. Return all fields "
@@ -35,7 +40,10 @@ class IntentAnalyzer:
                 response_mime_type="application/json",
                 response_schema=StructuredIntent,
             ),
-        )
+            )
+        except Exception:
+            logger.exception("Intent model request failed")
+            raise
         if response.parsed is not None:
             return StructuredIntent.model_validate(response.parsed)
         if response.text is not None:
