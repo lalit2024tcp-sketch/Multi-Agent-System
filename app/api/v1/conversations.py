@@ -30,12 +30,7 @@ async def submit_message(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     task = result.task_plan
-    status = "completed" if result.success else (
-        "partial_failure" if result.response else (
-            "approval_pending" if "pending" in (result.message or "").lower() else
-            "clarification" if "clarif" in (result.message or "").lower() else "failed"
-        )
-    )
+    status = result.conversation_status
     approval_step = next((step for step in task.steps if step.requires_approval), None) if task else None
     return MessageResponse(
         response=result.response or result.message or "Request could not be completed.",

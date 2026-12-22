@@ -91,6 +91,15 @@ class OrchestrationResult:
     message: str | None = None
     agent_results: list[SpecialistResult] | None = None
     task_plan: TaskPlan | None = None
+    outcome: str | None = None
+
+    @property
+    def conversation_status(self) -> str:
+        if self.outcome:
+            return self.outcome
+        if self.success:
+            return "completed"
+        return "partial_failure" if self.response else "failed"
 
     def __post_init__(self):
         status = "completed" if self.success else ("partial_failure" if self.response else "failed")
@@ -235,17 +244,12 @@ async def handle_request(
     try:
         result = await _handle_request(request, identity, session_id, resume_task_id, turn_id)
         message = result.response or result.message or "Request could not be completed."
-        task_id = result.task_plan.task_id if result.task_plan else resume_task_id
-        if "blocked pending expense approval" in message.lower():
-            status = "approval_pending"
-        elif result.response and not result.success:
-            status = "partial_failure"
-        elif result.success:
-            status = "completed"
-        elif message.startswith("Could you clarify") or "clarif" in message.lower():
-            status = "clarification"
-        else:
-            status = "failed"
+        task_id = None
+        if result.task_plan:
+            linked = get_turn_by_task(identity.employee_id, session_id, result.task_plan.task_id)
+            if linked and linked.turn_id == turn_id:
+                task_id = linked.task_id
+        status = result.conversation_status
         update_turn(identity.employee_id, session_id, turn_id, message, status, task_id)
         return result
     except Exception:
@@ -294,11 +298,11 @@ async def _handle_request(
         return _result(False, message="Task ID is invalid.")
     request = request.strip()
     settings = get_settings()
-    turns = list_turns(identity.employee_id, session_id)
+    turns = [turn for turn in list_turns(identity.employee_id, session_id) if turn.turn_id != turn_id][-12:]
     conversation_context = "\n".join(
         line for turn in turns for line in
         ([f"User: {turn.user_message}"] + ([f"Assistant: {turn.assistant_message}"] if turn.assistant_message else []))
-    )
+    )[-12000:]
     resumed_steps: dict = {}
     original_request = request
     if resume_task_id:
@@ -362,14 +366,14 @@ async def _handle_request(
             logger.exception("Clarification generation failed")
             question = None
         clarification = question or "Could you clarify what you would like help with?"
-        return OrchestrationResult(False, message=clarification)
+        return OrchestrationResult(False, message=clarification, outcome="clarification")
     if not resume_task_id and routing.message:
         return OrchestrationResult(False, message=routing.message)
     if not resume_task_id:
         try:
             plan = await _create_task_plan(request, intent, routing.agents, conversation_context)
             if any(step.requires_approval for step in plan.steps) and not intent.expense_id:
-                return OrchestrationResult(False, message="Please provide the expense ID requiring approval.", task_plan=plan)
+                return OrchestrationResult(False, message="Please provide the expense ID requiring approval.", task_plan=plan, outcome="clarification")
             available = {agent.name: agent for agent in routing.agents}
             invalid_agents = sorted({step.assigned_agent for step in plan.steps} - set(available))
             if invalid_agents:
@@ -422,7 +426,7 @@ async def _handle_request(
                                        "BLOCKED", "BLOCKED", "Expense approval is pending.",
                                        "workflow_blocked_for_approval",
                                        audit_event=resumed_steps.get(step.step_id, {}).get("status") != "BLOCKED")
-                return OrchestrationResult(False, message="Task is blocked pending expense approval.", agent_results=results, task_plan=plan)
+                return OrchestrationResult(False, message="Task is blocked pending expense approval.", agent_results=results, task_plan=plan, outcome="approval_pending")
             if data.get("status") == "Rejected":
                 update_workflow_status(identity.employee_id, session_id, plan.task_id, step.step_id,
                                        "failed", "failed", f"Expense approval rejected; approval_id={data.get('approval_id')}",

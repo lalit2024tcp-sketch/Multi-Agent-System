@@ -1,9 +1,12 @@
 """Small HTTP client for calls from the Streamlit frontend to FastAPI."""
 
 import os
+import logging
 from typing import Any
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 API_BASE_URL = os.getenv("ACME_API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 API_TIMEOUT_SECONDS = float(os.getenv("ACME_API_TIMEOUT_SECONDS", "10"))
@@ -30,7 +33,13 @@ class APIClient:
         try:
             response = self._client.request(method, path, **kwargs)
             response.raise_for_status()
-            return response.json()
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise APIClientError("The API returned invalid JSON.") from exc
+            if not isinstance(data, dict):
+                raise APIClientError("The API returned an unexpected response format.")
+            return data
         except httpx.ConnectError as exc:
             raise APIClientError(f"Cannot connect to the API at {API_BASE_URL}.") from exc
         except httpx.TimeoutException as exc:
@@ -38,6 +47,9 @@ class APIClient:
         except httpx.HTTPStatusError as exc:
             detail = exc.response.text[:300]
             raise APIClientError(f"API returned HTTP {exc.response.status_code}: {detail}") from exc
+        except httpx.RequestError as exc:
+            logger.warning("API request failed: %s", exc, exc_info=True)
+            raise APIClientError("The API request failed. Check the connection and try again.") from exc
 
     def close(self) -> None:
         self._client.close()
