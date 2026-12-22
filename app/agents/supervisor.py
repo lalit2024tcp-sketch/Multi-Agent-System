@@ -394,6 +394,7 @@ async def _handle_request(
         for step in plan.steps if resumed_steps.get(step.step_id, {}).get("status") == "completed"
     ]
     completed_steps: set[str] = {step.step_id for step in plan.steps if resumed_steps.get(step.step_id, {}).get("status") == "completed"}
+    step_outputs = {step_id: resumed_steps[step_id]["output"] for step_id in completed_steps}
     for step in plan.execution_steps():
         if step.step_id in completed_steps:
             continue
@@ -443,7 +444,10 @@ async def _handle_request(
             task = (
                 f"Conversation context:\n{conversation_context or 'No prior conversation.'}\n"
                 f"Task: {plan.description}\nStep: {step.description}\n"
-                f"Expected output: {step.expected_output}"
+                f"Expected output: {step.expected_output}\n"
+                f"Prerequisite results:\n" + ("\n".join(
+                    f"{dependency}: {step_outputs[dependency]}" for dependency in step.depends_on
+                ) or "None.")
             )
             max_retries = settings.max_step_retries
             retries = 0
@@ -467,6 +471,7 @@ async def _handle_request(
                     retries += 1
                     await asyncio.sleep(min(settings.retry_backoff_seconds * (2 ** (retries - 1)), 10))
             update_step_status(identity.employee_id, session_id, plan.task_id, step.step_id, "completed", output=text)
+            step_outputs[step.step_id] = text
             results.append(SpecialistResult(agent.name, True, response=text))
             completed_steps.add(step.step_id)
         except Exception:
