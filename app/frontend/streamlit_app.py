@@ -3,6 +3,7 @@
 import streamlit as st
 
 from app.frontend.api_client import API_BASE_URL, APIClient, APIClientError
+from app.frontend.approvals_ui import show_approvals
 
 
 def show_task_trace(client: APIClient, session_id: str, task_id: str, headers: dict[str, str]) -> None:
@@ -48,6 +49,10 @@ try:
               for item in identities}
     selected_label = st.selectbox("Simulated employee", list(labels))
     identity = labels[selected_label]
+    page = st.sidebar.radio("Navigation", ["Chat", "Approval Management"])
+    if page == "Approval Management":
+        show_approvals(client, identity["employee_id"])
+        st.stop()
     if st.button("Start new session"):
         created = client.post("/sessions", json={"employee_id": identity["employee_id"]})
         st.session_state["chat_identity"] = identity["employee_id"]

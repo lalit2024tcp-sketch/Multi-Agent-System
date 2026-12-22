@@ -15,6 +15,10 @@ API_TIMEOUT_SECONDS = float(os.getenv("ACME_API_TIMEOUT_SECONDS", "10"))
 class APIClientError(Exception):
     """A connection or HTTP failure returned while calling FastAPI."""
 
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
 
 class APIClient:
     def __init__(self, base_url: str = API_BASE_URL, timeout: float = API_TIMEOUT_SECONDS):
@@ -45,8 +49,9 @@ class APIClient:
         except httpx.TimeoutException as exc:
             raise APIClientError("The API request timed out.") from exc
         except httpx.HTTPStatusError as exc:
-            detail = exc.response.text[:300]
-            raise APIClientError(f"API returned HTTP {exc.response.status_code}: {detail}") from exc
+            code = exc.response.status_code
+            logger.warning("API returned HTTP %s for %s %s", code, method, path)
+            raise APIClientError(f"API returned HTTP {code}.", status_code=code) from exc
         except httpx.RequestError as exc:
             logger.warning("API request failed: %s", exc, exc_info=True)
             raise APIClientError("The API request failed. Check the connection and try again.") from exc
