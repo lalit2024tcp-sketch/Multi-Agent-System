@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from google.adk.agents import Agent
 from google.adk.runners import Runner
-from google.adk.sessions import InMemorySessionService
+from google.adk.sessions import DatabaseSessionService
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,7 +27,7 @@ from app.services.tool_authorization import ToolAuthorizationDenied, ToolAuthori
 from app.tools.approval import workflow_approval_request
 
 logger = logging.getLogger(__name__)
-_session_service = InMemorySessionService()
+_session_service = DatabaseSessionService(db_url=get_settings().adk_session_database_url)
 
 
 async def create_agent_session(app_name: str, identity: EmployeeIdentity) -> str:
