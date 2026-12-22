@@ -167,3 +167,30 @@ def decide_expense_approval(*, approval_id: int, expense_id: str, approver_id: s
             "INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, details) VALUES (?, ?, 'approval', ?, ?)",
             (approver_id, f"expense_{decision}", str(approval_id), f"Expense decision recorded: {status}"),
         )
+
+def record_approval_authorization_denial(
+    *,
+    actor_id: str,
+    approval_id: int,
+    operation: str,
+    reason_code: str,
+) -> None:
+    """Persist an audit record for a denied approval access attempt."""
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO audit_logs (
+                actor_id,
+                action,
+                entity_type,
+                entity_id,
+                details
+            )
+            VALUES (?, 'authorization_denied', 'approval', ?, ?)
+            """,
+            (
+                actor_id,
+                str(approval_id),
+                f"operation={operation}; reason={reason_code}",
+            ),
+        )
