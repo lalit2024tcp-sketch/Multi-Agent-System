@@ -4,10 +4,41 @@ from app.core.roles import ApplicationRole
 from app.repositories.approvals import (
     ApprovalStateConflict, DuplicatePendingApproval,
     create_expense_approval_request, decide_expense_approval, get_workflow_approval,
+    get_approval_detail, list_pending_approvals,
 )
-from app.schemas.approval import ApprovalResult
+from app.schemas.approval import ApprovalDetail, ApprovalList, ApprovalResult
+from app.schemas.expense import ExpenseProfile
 from app.schemas.tool_response import ToolError, ToolErrorCode, ToolResponse, ToolResponseStatus
 from app.services.tool_authorization import ToolAuthorizationContext
+
+
+def _approval_detail(row: dict) -> ApprovalDetail:
+    expense = None
+    if row["requester_id"] is not None:
+        expense = ExpenseProfile(
+            expense_id=row["expense_id"], employee_id=row["requester_id"],
+            employee_name=row["requester_name"] or "", department=row["department"],
+            expense_date=row["expense_date"], submission_date=row["submission_date"],
+            expense_category=row["expense_category"], description=row["description"],
+            amount=row["amount"], currency=row["currency"], receipt_submitted=row["receipt_submitted"],
+            approval_status=row["approval_status"], reimbursement_status=row["reimbursement_status"],
+            reimbursement_date=row["reimbursement_date"],
+        )
+    return ApprovalDetail(**{key: row[key] for key in (
+        "approval_id", "expense_id", "status", "requester_id", "requester_name",
+        "session_id", "task_id", "step_id"
+    )}, expense=expense)
+
+
+def list_pending_approval_details() -> ApprovalList:
+    return ApprovalList(approvals=[_approval_detail(row) for row in list_pending_approvals()])
+
+
+def get_approval_details(approval_id: int) -> ApprovalDetail | None:
+    if approval_id <= 0:
+        return None
+    row = get_approval_detail(approval_id)
+    return _approval_detail(row) if row else None
 
 
 def request_expense_approval(expense_id: str, context: ToolAuthorizationContext, workflow_identity=None) -> ToolResponse:

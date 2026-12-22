@@ -1,0 +1,43 @@
+"""Small HTTP client for calls from the Streamlit frontend to FastAPI."""
+
+import os
+from typing import Any
+
+import httpx
+
+API_BASE_URL = os.getenv("ACME_API_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+API_TIMEOUT_SECONDS = float(os.getenv("ACME_API_TIMEOUT_SECONDS", "10"))
+
+
+class APIClientError(Exception):
+    """A connection or HTTP failure returned while calling FastAPI."""
+
+
+class APIClient:
+    def __init__(self, base_url: str = API_BASE_URL, timeout: float = API_TIMEOUT_SECONDS):
+        self._client = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout)
+
+    def get(self, path: str, *, headers: dict[str, str] | None = None) -> Any:
+        return self._request("GET", path, headers=headers)
+
+    def post(self, path: str, *, json: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
+        return self._request("POST", path, json=json, headers=headers)
+
+    def get_task_details(self, session_id: str, task_id: str, *, headers: dict[str, str]) -> Any:
+        return self.get(f"/sessions/{session_id}/tasks/{task_id}", headers=headers)
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        try:
+            response = self._client.request(method, path, **kwargs)
+            response.raise_for_status()
+            return response.json()
+        except httpx.ConnectError as exc:
+            raise APIClientError(f"Cannot connect to the API at {API_BASE_URL}.") from exc
+        except httpx.TimeoutException as exc:
+            raise APIClientError("The API request timed out.") from exc
+        except httpx.HTTPStatusError as exc:
+            detail = exc.response.text[:300]
+            raise APIClientError(f"API returned HTTP {exc.response.status_code}: {detail}") from exc
+
+    def close(self) -> None:
+        self._client.close()

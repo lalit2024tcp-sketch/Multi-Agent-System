@@ -29,6 +29,16 @@ def get_employee_identity_record(employee_id: str) -> EmployeeIdentityRecord | N
     return EmployeeIdentityRecord(**dict(row))
 
 
+def list_employee_identity_records() -> list[EmployeeIdentityRecord]:
+    """Retrieve only identity-relevant columns for simulated identity selection."""
+    with database_connection() as connection:
+        rows = connection.execute(
+            """SELECT employee_id, role, department, manager_id, employment_status
+               FROM employees ORDER BY employee_id"""
+        ).fetchall()
+    return [EmployeeIdentityRecord(**dict(row)) for row in rows]
+
+
 def get_employee_profile(employee_id: str) -> dict | None:
     """Return the allowlisted trusted profile columns used by authorization."""
     return get_trusted_resource(ResourceType.EMPLOYEE_PROFILE, employee_id)

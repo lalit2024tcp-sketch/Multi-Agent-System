@@ -15,6 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.registry import create_specialist_agents
 from app.core.config import get_settings
+from app.database.connection import database_transaction
+from app.repositories.conversations import create_turn, get_turn_by_task, list_turns, update_turn, link_task
 from app.repositories.tasks import audit_workflow_event, get_task_state, increment_step_retry, save_task_plan, update_step_status, update_task_status, update_workflow_status
 from app.schemas.intent import IntentDomain, StructuredIntent
 from app.schemas.identity import EmployeeIdentity
@@ -26,7 +28,23 @@ from app.tools.approval import workflow_approval_request
 
 logger = logging.getLogger(__name__)
 _session_service = InMemorySessionService()
-_conversation_context: dict[tuple[str, str], list[str]] = {}
+
+
+async def create_agent_session(app_name: str, identity: EmployeeIdentity) -> str:
+    """Create a session in the same ADK service used by specialist execution."""
+    session = await _session_service.create_session(
+        app_name=app_name, user_id=identity.employee_id, session_id=f"session-{uuid4().hex}"
+    )
+    return session.id
+
+
+async def get_agent_session(app_name: str, identity: EmployeeIdentity, session_id: str):
+    """Retrieve a session only within the selected employee's ADK namespace."""
+    if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 128:
+        return None
+    return await _session_service.get_session(
+        app_name=app_name, user_id=identity.employee_id, session_id=session_id
+    )
 
 
 SPECIALIST_BY_DOMAIN = {
@@ -182,6 +200,61 @@ async def _create_task_plan(
     return plan.model_copy(update={"task_id": task_id})
 
 
+async def handle_request(
+    request: str, identity: EmployeeIdentity, session_id: str, resume_task_id: str | None = None
+) -> OrchestrationResult:
+    """Run a request while keeping its user-facing transcript durable."""
+    turn_id = None
+    if resume_task_id:
+        turn = get_turn_by_task(identity.employee_id, session_id, resume_task_id)
+        if turn is None:
+            raise ValueError("Task has no unique conversation transcript turn")
+        turn_id = turn.turn_id
+    else:
+        for prior in list_turns(identity.employee_id, session_id):
+            if prior.status == "processing":
+                if prior.task_id is None:
+                    update_turn(identity.employee_id, session_id, prior.turn_id,
+                                "Request was interrupted before task creation.", "failed")
+                else:
+                    state = get_task_state(identity.employee_id, session_id, prior.task_id)
+                    if state is None:
+                        raise ValueError("Processing transcript references a missing task")
+                    if state["status"] == "BLOCKED":
+                        update_turn(identity.employee_id, session_id, prior.turn_id,
+                                    "Workflow is waiting for approval.", "approval_pending", prior.task_id)
+                    elif any(step.get("status") == "running" for step in state["steps"].values()):
+                        update_turn(identity.employee_id, session_id, prior.turn_id,
+                                    "Workflow was interrupted during a running step and requires review.",
+                                    "failed", prior.task_id)
+                    elif state["status"] in {"completed", "failed"}:
+                        update_turn(identity.employee_id, session_id, prior.turn_id,
+                                    state["error"] or "Workflow ended before its transcript was updated.",
+                                    state["status"], prior.task_id)
+        turn_id = create_turn(identity.employee_id, session_id, request)
+    try:
+        result = await _handle_request(request, identity, session_id, resume_task_id, turn_id)
+        message = result.response or result.message or "Request could not be completed."
+        task_id = result.task_plan.task_id if result.task_plan else resume_task_id
+        if "blocked pending expense approval" in message.lower():
+            status = "approval_pending"
+        elif result.response and not result.success:
+            status = "partial_failure"
+        elif result.success:
+            status = "completed"
+        elif message.startswith("Could you clarify") or "clarif" in message.lower():
+            status = "clarification"
+        else:
+            status = "failed"
+        update_turn(identity.employee_id, session_id, turn_id, message, status, task_id)
+        return result
+    except Exception:
+        update_turn(identity.employee_id, session_id, turn_id,
+                    "Request processing was interrupted or failed.", "failed",
+                    resume_task_id)
+        raise
+
+
 async def _invoke_specialist(
     agent: Agent, task: str, app_name: str, identity: EmployeeIdentity, session_id: str
 ) -> str:
@@ -208,8 +281,9 @@ async def _invoke_specialist(
     return response_text
 
 
-async def handle_request(
-    request: str, identity: EmployeeIdentity, session_id: str, resume_task_id: str | None = None
+async def _handle_request(
+    request: str, identity: EmployeeIdentity, session_id: str, resume_task_id: str | None = None,
+    turn_id: str | None = None,
 ) -> OrchestrationResult:
     """Analyze, route, run selected specialists, and synthesize their results."""
     if not isinstance(request, str) or not request.strip() or len(request) > 4000:
@@ -220,9 +294,11 @@ async def handle_request(
         return _result(False, message="Task ID is invalid.")
     request = request.strip()
     settings = get_settings()
-    context_key = (identity.employee_id, session_id)
-    history = _conversation_context.setdefault(context_key, [])
-    conversation_context = "\n".join(history)
+    turns = list_turns(identity.employee_id, session_id)
+    conversation_context = "\n".join(
+        line for turn in turns for line in
+        ([f"User: {turn.user_message}"] + ([f"Assistant: {turn.assistant_message}"] if turn.assistant_message else []))
+    )
     resumed_steps: dict = {}
     original_request = request
     if resume_task_id:
@@ -286,7 +362,6 @@ async def handle_request(
             logger.exception("Clarification generation failed")
             question = None
         clarification = question or "Could you clarify what you would like help with?"
-        history.extend((f"User: {request}", f"Supervisor: {clarification}"))
         return OrchestrationResult(False, message=clarification)
     if not resume_task_id and routing.message:
         return OrchestrationResult(False, message=routing.message)
@@ -299,7 +374,9 @@ async def handle_request(
             invalid_agents = sorted({step.assigned_agent for step in plan.steps} - set(available))
             if invalid_agents:
                 return OrchestrationResult(False, message="Task plan assigned a step to an unavailable specialist.", task_plan=plan)
-            save_task_plan(identity.employee_id, session_id, plan, request)
+            with database_transaction() as connection:
+                save_task_plan(identity.employee_id, session_id, plan, request, connection=connection)
+                link_task(connection, identity.employee_id, session_id, turn_id, plan.task_id)
             update_task_status(identity.employee_id, session_id, plan.task_id, "running")
         except ValueError:
             logger.exception("Generated task plan was invalid")
@@ -395,9 +472,6 @@ async def handle_request(
             results.append(SpecialistResult(agent.name, False, message="Specialist execution failed."))
             break
 
-    history.extend((f"User: {original_request}", "Task results: " + "\n".join(
-        f"{result.agent}: {result.response or result.message}" for result in results
-    )))
     successful = [result for result in results if result.success]
     failed = [result for result in results if not result.success]
     if not successful:
@@ -441,7 +515,6 @@ async def handle_request(
         if len(answer) > 12000:
             answer = "Here are the results provided by the specialists:\n" + evidence
         update_task_status(identity.employee_id, session_id, plan.task_id, "completed")
-        history.append(f"Assistant: {answer}")
         return _result(True, response=answer, agent_results=results, task_plan=plan)
     except Exception:
         logger.exception("Response synthesis failed")

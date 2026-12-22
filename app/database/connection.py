@@ -62,3 +62,14 @@ def database_connection(database_url: str | None = None) -> Iterator[sqlite3.Con
             yield connection
     finally:
         connection.close()
+
+
+@contextmanager
+def database_transaction(database_url: str | None = None) -> Iterator[sqlite3.Connection]:
+    """Provide one caller-owned connection and atomic commit/rollback boundary."""
+    connection = connect_database(database_url)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()

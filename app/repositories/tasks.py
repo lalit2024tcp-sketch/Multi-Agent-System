@@ -4,8 +4,17 @@ from app.database.connection import database_connection
 from app.schemas.task_plan import TaskPlan
 
 
-def save_task_plan(employee_id: str, session_id: str, plan: TaskPlan, original_request: str) -> None:
-    with database_connection() as connection:
+def save_task_plan(employee_id: str, session_id: str, plan: TaskPlan, original_request: str,
+                   connection=None) -> None:
+    if connection is None:
+        with database_connection() as owned:
+            _save_task_plan(owned, employee_id, session_id, plan, original_request)
+    else:
+        _save_task_plan(connection, employee_id, session_id, plan, original_request)
+
+
+def _save_task_plan(connection, employee_id: str, session_id: str, plan: TaskPlan,
+                    original_request: str) -> None:
         connection.execute(
             """CREATE TABLE IF NOT EXISTS task_runs (
                 employee_id TEXT NOT NULL, session_id TEXT NOT NULL, task_id TEXT NOT NULL,

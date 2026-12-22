@@ -3,6 +3,36 @@
 from app.database.connection import database_connection
 
 
+def _approval_details(approval_id: int | None = None) -> list[dict]:
+    with database_connection() as connection:
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(approval_records)")}
+        links = ", ".join(f"a.{name}" if name in columns else f"NULL AS {name}"
+                          for name in ("session_id", "task_id", "step_id"))
+        condition = "a.approval_status = 'Pending'" if approval_id is None else "a.approval_id = ?"
+        rows = connection.execute(
+            f"""SELECT a.approval_id, a.entity_id AS expense_id, a.approval_status AS status,
+                       {links}, e.employee_id AS requester_id, p.full_name AS requester_name,
+                       e.department, e.expense_date, e.submission_date, e.expense_category,
+                       e.description, e.amount, e.currency, e.receipt_submitted,
+                       e.approval_status, e.reimbursement_status, e.reimbursement_date
+                FROM approval_records a
+                LEFT JOIN expenses e ON a.entity_type = 'expense' AND e.expense_id = a.entity_id
+                LEFT JOIN employees p ON p.employee_id = e.employee_id
+                WHERE a.entity_type = 'expense' AND {condition} ORDER BY a.approval_id""",
+            () if approval_id is None else (approval_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_pending_approvals() -> list[dict]:
+    return _approval_details()
+
+
+def get_approval_detail(approval_id: int) -> dict | None:
+    rows = _approval_details(approval_id)
+    return rows[0] if rows else None
+
+
 def ensure_workflow_columns(connection) -> None:
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(approval_records)")}
     for name in ("employee_id", "session_id", "task_id", "step_id"):

@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.expense import ExpenseProfile
+
 
 class ApprovalRequestInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
@@ -21,3 +23,16 @@ class ApprovalResult(BaseModel):
     approval_id: int
     expense_id: str
     status: Literal["Pending", "Approved", "Rejected"]
+
+
+class ApprovalDetail(ApprovalResult):
+    expense: ExpenseProfile | None = None
+    requester_id: str | None = None
+    requester_name: str | None = None
+    session_id: str | None = None
+    task_id: str | None = None
+    step_id: str | None = None
+
+
+class ApprovalList(BaseModel):
+    approvals: list[ApprovalDetail]
